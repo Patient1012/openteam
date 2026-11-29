@@ -63,6 +63,7 @@ func TestBusClose(t *testing.T) {
 	default:
 		t.Fatal("Done should be closed after bus close")
 	}
+	sub.Cancel() // must be safe after the bus closed the subscription
 	late := bus.Subscribe(1)
 	select {
 	case <-late.Done():

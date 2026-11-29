@@ -69,7 +69,7 @@ Status legend: `[ ]` not started, `[~]` in progress, `[x]` complete and verified
 - [x] Create `PLAN.md`, `ARCHITECTURE.md`, `DECISIONS.md`.
 - [x] Explain the first vertical slice and its test strategy (below).
 
-### Phase 1 — Foundation and vertical slice (current)
+### Phase 1 — Foundation and vertical slice (complete)
 
 Goal: OpenTeam starts a harness process headlessly, sends a message, receives
 events, records the result in SQLite, and shuts down cleanly. Uses a mock
@@ -111,11 +111,38 @@ harness process only.
   update docs and commit. **Deps:** all above. **Accept:** clean test/vet run,
   docs and PLAN current; commit `44514cd` created (plus a docs-only follow-up).
 
-### Phase 2 — Async coordination and delegation
+### Phase 2 — Async coordination and delegation (current)
 
-- Task queue, `AssignTask`/`CompleteTask`/`FailTask`, event-driven coordinator
-  pump, task lifecycle persistence, cancellation.
-- Tests: concurrent tasks, failure paths, coordinator shutdown.
+Goal: clients can submit tasks without blocking, the coordinator executes them
+with bounded concurrency, parent/child relationships are recorded for basic
+delegation, cancellation is explicit, and shutdown is deterministic. No
+autonomous agent planning is introduced.
+
+- [x] 2.1 Extend domain/events/store for queued and delegated tasks: add
+  `core.Task.ParentID`, `event.TaskQueued`/`TaskDelegated`, and
+  `store.ListQueuedTasks` with a backwards-compatible SQLite migration.
+  **Deps:** Phase 1. **Accept:** core, event, and store tests cover parent IDs,
+  new event names, and queued-task listing on a Phase 1 database.
+- [x] 2.2 Refactor the coordinator into shared `prepare` and `runTask` steps;
+  keep `Execute` working unchanged and add `Submit`/`Delegate` that persist
+  pending tasks before returning. **Deps:** 2.1. **Accept:** existing vertical
+  slice test still passes; new tests assert pending persistence and queued/
+  delegated events without waiting for execution.
+- [x] 2.3 Add `Run` with a bounded worker pool and recovery of queued tasks on
+  startup. **Deps:** 2.2. **Accept:** a gated test harness proves two tasks run
+  concurrently up to the configured limit; a restart-style test requeues a
+  persisted pending task; a harness failure marks the task failed and persists.
+- [x] 2.4 Add `Shutdown` and cancellation semantics: stop accepting work,
+  cancel in-flight tasks, persist failures, and wait for workers. **Deps:** 2.3.
+  **Accept:** shutdown test asserts running tasks become `failed` with context
+  cancellation, submissions after shutdown error, and workers exit.
+- [x] 2.5 Wire async API and `max_concurrent` through `config` and `app`
+  (`Submit`, `Delegate`, `Status`, `Serve`, `Shutdown`). **Deps:** 2.4.
+  **Accept:** app-level integration test submits tasks, runs the worker pool,
+  verifies results in SQLite and events on the bus, then shuts down.
+- [~] 2.6 Update `ARCHITECTURE.md`, `DECISIONS.md`, `README.md`, and this plan;
+  run `go test ./...`, `go test -race ./...`, `go vet ./...`, and commit.
+  **Deps:** 2.1–2.5. **Accept:** clean checks and current docs.
 
 ### Phase 3 — Configuration and Lua layer
 
@@ -167,3 +194,9 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   `echo: hello`. Commit `44514cd` contains the implementation; a docs-only
   follow-up commit marks 1.12 complete. No blockers. Next session: read the
   three docs, then start Phase 2.1 (async task pump and delegation).
+- 2026-11-29: Implemented Phase 2 tasks 2.1–2.5: parent/child tasks, queued
+  events, store migration and queue listing, shared prepare/runTask, Submit/
+  Delegate, worker pool with recovery, Shutdown/cancellation, config and app
+  wiring. Fixed a bus close/cancel panic and a cancellation persistence bug.
+  `go test ./...`, `go test -race ./...`, and `go vet ./...` pass. Remaining:
+  final commit for 2.6. Next session: Phase 3 (Lua config and sandbox).

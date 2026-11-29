@@ -30,6 +30,7 @@ func (s TaskState) Valid() bool {
 type Task struct {
 	ID          ID        `json:"id"`
 	AgentID     ID        `json:"agent_id"`
+	ParentID    ID        `json:"parent_id,omitempty"`
 	Description string    `json:"description"`
 	State       TaskState `json:"state"`
 	Result      string    `json:"result,omitempty"`
@@ -40,10 +41,17 @@ type Task struct {
 
 // NewTask creates a pending task for the given agent instance.
 func NewTask(agentID ID, description string) *Task {
+	return NewChildTask(agentID, "", description)
+}
+
+// NewChildTask creates a pending task linked to a parent task. An empty parent
+// ID produces a top-level task.
+func NewChildTask(agentID, parentID ID, description string) *Task {
 	now := time.Now().UTC()
 	return &Task{
 		ID:          NewID("task"),
 		AgentID:     agentID,
+		ParentID:    parentID,
 		Description: description,
 		State:       TaskPending,
 		CreatedAt:   now,

@@ -60,6 +60,17 @@ func TestTaskLifecycle(t *testing.T) {
 	}
 }
 
+func TestNewChildTask(t *testing.T) {
+	task := core.NewChildTask(core.ID("agent_1"), core.ID("parent_1"), "subtask")
+	if task.ParentID != "parent_1" || task.State != core.TaskPending {
+		t.Fatalf("unexpected child task: %+v", task)
+	}
+	top := core.NewTask(core.ID("agent_1"), "top level")
+	if !top.ParentID.Empty() {
+		t.Fatalf("top-level task should have no parent: %+v", top)
+	}
+}
+
 func TestTaskFail(t *testing.T) {
 	task := core.NewTask(core.NewID("agent"), "do work")
 	task.Fail(errors.New("boom"))

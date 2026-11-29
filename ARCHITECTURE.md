@@ -140,14 +140,43 @@ interface will grow rather than be replaced.
 coordinator from config. `cmd/openteam` is a thin client that calls `App` and
 prints plain text. There is no TUI package in the core.
 
+#### Phase 2 async additions
+
+To support delegation without inventing autonomous planning, Phase 2 grew the
+coordinator rather than replacing it:
+
+- `Submit` prepares and persists an instance, session, and pending task, then
+  enqueues it; it returns before any harness runs. `Execute` uses the same
+  `prepare`/`runTask` helpers but runs inline, preserving Phase 1 semantics.
+- `Delegate` is `Submit` with a parent task ID. Parent/child relationships are
+  recorded in SQLite and announced as `task.delegated`; the coordinator does not
+  decide what to delegate.
+- `Coordinator.Run` is a blocking worker loop with a configurable concurrency
+  limit (`config.max_concurrent`, default 1). It requeues persisted pending and
+  assigned tasks on startup via an optional `DefinitionResolver`. Workers publish
+  the same typed events as the synchronous path.
+- `Shutdown` stops acceptance, cancels in-flight tasks, persists their failed
+  state with a fresh context (so cancellation cannot suppress persistence), and
+  waits for workers. Cancellation is propagated to harnesses so child processes
+  are stopped.
+
+Additive changes: `Task.ParentID`, `task.queued`/`task.delegated`, and
+`store.ListQueuedTasks`. The SQLite schema is migrated in place so Phase 1
+databases continue to open. `App.Run` remains the synchronous single-task API;
+`App.Serve` starts the async worker loop.
+
 ## Concurrency and lifecycle
 
-- Each `Coordinator.Execute` owns one harness session and one event subscription;
-  the harness adapter owns the child process.
-- Event delivery uses non-blocking/bounded channels with context cancellation;
-  subscribers that cannot keep up must not deadlock the core.
-- All long-running operations accept `context.Context`. Shutdown stops
-  subscriptions first, then harnesses, then the store.
+- Each task (sync or async) owns one harness session, one event pump, and one
+  prepared instance/session/task set; the harness adapter owns the child
+  process. The worker pool limits how many tasks run at once.
+- Event delivery uses bounded channels with context cancellation; subscribers
+  that cannot keep up must not deadlock the core. A `Subscription.Cancel` after
+  `Bus.Close` is a no-op.
+- All long-running operations accept `context.Context`; failure/cancellation
+  persistence uses a short background context so the original cancellation
+  cannot discard the failure record. Shutdown stops acceptance, cancels work,
+  drains workers, then the app closes the bus and store.
 - Errors are returned with `errors.Is`-compatible sentinel values where callers
   need to branch (not found, already registered, unsupported capability).
 

@@ -108,6 +108,122 @@ drain:
 	}
 }
 
+func TestAsyncSubmissionAndDelegation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := testConfig(t)
+	cfg.MaxConcurrent = 2
+	a, err := app.New(cfg)
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	sub := a.Bus.Subscribe(128)
+	defer sub.Cancel()
+
+	first, err := a.Submit(ctx, "assistant", "one")
+	if err != nil {
+		t.Fatalf("submit first: %v", err)
+	}
+	second, err := a.Submit(ctx, "assistant", "two")
+	if err != nil {
+		t.Fatalf("submit second: %v", err)
+	}
+	child, err := a.Delegate(ctx, first.ID, "assistant", "child")
+	if err != nil {
+		t.Fatalf("delegate: %v", err)
+	}
+	for _, task := range []*core.Task{first, second, child} {
+		if task.State != core.TaskPending {
+			t.Fatalf("task %q is not pending: %s", task.ID, task.State)
+		}
+	}
+
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- a.Serve(ctx) }()
+
+	for _, task := range []*core.Task{first, second, child} {
+		waitForTaskState(t, ctx, a.Store, task.ID, core.TaskCompleted)
+	}
+	storedChild, err := a.Store.GetTask(ctx, child.ID)
+	if err != nil || storedChild.ParentID != first.ID {
+		t.Fatalf("child relationship not persisted: %+v err=%v", storedChild, err)
+	}
+	waitForEventCounts(t, sub, map[event.Type]int{
+		event.TaskCompleted: 3,
+		event.TaskDelegated: 1,
+	})
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer shutdownCancel()
+	if err := a.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not exit after shutdown")
+	}
+	if err := a.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+func waitForTaskState(t *testing.T, ctx context.Context, st store.Store, id core.ID, want core.TaskState) *core.Task {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		task, err := st.GetTask(ctx, id)
+		if err == nil && task.State == want {
+			return task
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("context ended before task %q reached %q: %v", id, want, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	t.Fatalf("task %q did not reach %q", id, want)
+	return nil
+}
+
+func waitForEventCounts(t *testing.T, sub *event.Subscription, wants map[event.Type]int) map[event.Type]int {
+	t.Helper()
+	counts := make(map[event.Type]int)
+	deadline := time.After(5 * time.Second)
+	remaining := len(wants)
+	for remaining > 0 {
+		select {
+		case e := <-sub.C():
+			counts[e.Type]++
+			if want, ok := wants[e.Type]; ok && counts[e.Type] == want {
+				remaining--
+			}
+		case <-deadline:
+			t.Fatalf("event counts %v did not reach %v", counts, wants)
+		}
+	}
+	return counts
+}
+
+func waitForEventCount(t *testing.T, sub *event.Subscription, typ event.Type, want int) {
+	t.Helper()
+	count := 0
+	deadline := time.After(5 * time.Second)
+	for count < want {
+		select {
+		case e := <-sub.C():
+			if e.Type == typ {
+				count++
+			}
+		case <-deadline:
+			t.Fatalf("got %d %q events, wanted %d", count, typ, want)
+		}
+	}
+}
+
 func TestUnknownAgent(t *testing.T) {
 	a, err := app.New(testConfig(t))
 	if err != nil {

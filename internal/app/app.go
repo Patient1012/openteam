@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/noah/openteam/internal/config"
 	"github.com/noah/openteam/internal/coordinator"
@@ -61,7 +62,10 @@ func New(cfg *config.Config) (*App, error) {
 	}
 
 	bus := event.NewBus()
-	coord := coordinator.New(&resolver{cfg: cfg, registry: registry}, st, bus)
+	lookup := &resolver{cfg: cfg, registry: registry}
+	coord := coordinator.New(lookup, st, bus,
+		coordinator.WithMaxConcurrent(cfg.MaxConcurrent),
+		coordinator.WithDefinitions(lookup))
 	return &App{
 		Config:      cfg,
 		Bus:         bus,
@@ -92,8 +96,53 @@ func (a *App) Run(ctx context.Context, agentName, text string) (*core.Task, erro
 	return a.Coordinator.Execute(ctx, coordinator.Request{Definition: def, Message: msg})
 }
 
-// Close releases the bus and database. Callers should stop agents before this.
+// Submit queues a task for the asynchronous worker pool.
+func (a *App) Submit(ctx context.Context, agentName, text string) (*core.Task, error) {
+	def, err := a.Definition(agentName)
+	if err != nil {
+		return nil, err
+	}
+	msg, err := message.New(message.RoleUser, text)
+	if err != nil {
+		return nil, err
+	}
+	return a.Coordinator.Submit(ctx, coordinator.Request{Definition: def, Message: msg})
+}
+
+// Delegate queues a child task linked to an existing parent task.
+func (a *App) Delegate(ctx context.Context, parentID core.ID, agentName, text string) (*core.Task, error) {
+	def, err := a.Definition(agentName)
+	if err != nil {
+		return nil, err
+	}
+	msg, err := message.New(message.RoleUser, text)
+	if err != nil {
+		return nil, err
+	}
+	return a.Coordinator.Delegate(ctx, parentID, coordinator.Request{Definition: def, Message: msg})
+}
+
+// Status returns the persisted state of a task.
+func (a *App) Status(ctx context.Context, id core.ID) (*core.Task, error) {
+	return a.Coordinator.Status(ctx, id)
+}
+
+// Serve starts the async worker pool and blocks until Shutdown or context
+// cancellation. It is separate from Run, which executes a single task inline.
+func (a *App) Serve(ctx context.Context) error {
+	return a.Coordinator.Run(ctx)
+}
+
+// Shutdown stops the worker pool and cancels in-flight tasks.
+func (a *App) Shutdown(ctx context.Context) error {
+	return a.Coordinator.Shutdown(ctx)
+}
+
+// Close shuts down coordination, then releases the bus and database.
 func (a *App) Close() error {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = a.Coordinator.Shutdown(shutdownCtx)
 	a.Bus.Close()
 	return a.Store.Close()
 }
@@ -111,6 +160,19 @@ func (r *resolver) HarnessFor(_ context.Context, name string) (harness.Harness, 
 		return nil, fmt.Errorf("app: unknown harness config %q", name)
 	}
 	return r.registry.Create(entry.Type, entry.Spec())
+}
+
+// DefinitionFor supports recovery of persisted tasks after a restart.
+func (r *resolver) DefinitionFor(_ context.Context, id core.ID) (core.AgentDefinition, error) {
+	if def, ok := r.cfg.Agents[string(id)]; ok {
+		return def, nil
+	}
+	for _, def := range r.cfg.Agents {
+		if def.ID == id {
+			return def, nil
+		}
+	}
+	return core.AgentDefinition{}, fmt.Errorf("app: unknown agent definition %q", id)
 }
 
 func capabilitiesFromOptions(options map[string]string) harness.Capabilities {

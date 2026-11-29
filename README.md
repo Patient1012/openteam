@@ -5,10 +5,12 @@ agents. This repository contains the **Go core only**: process management, a
 universal harness interface, events, tasks, configuration, and persistence.
 The TUI is a client of this core and is intentionally not part of it.
 
-Status: **Phase 1 vertical slice complete**. The core starts a mock harness as
-a headless subprocess, sends it a message, receives typed events, records the
-task result in SQLite, and shuts the process down cleanly. No Pi, OpenCode,
-provider, Lua runtime, TUI, or extension system is included yet.
+Status: **Phase 2 async coordination complete**. The core starts a mock harness
+as a headless subprocess, sends it a message, receives typed events, records the
+task result in SQLite, and shuts the process down cleanly. Clients can now
+submit tasks asynchronously, run a bounded worker pool, delegate child tasks,
+recover pending tasks after a restart, and shut down deterministically. No Pi,
+OpenCode, provider, Lua runtime, TUI, or extension system is included yet.
 
 See [PLAN.md](PLAN.md), [ARCHITECTURE.md](ARCHITECTURE.md), and
 [DECISIONS.md](DECISIONS.md) for the implementation plan, boundaries, and design
@@ -54,8 +56,22 @@ task <id>: completed
 echo: hello
 ```
 
-Agent definitions come from the JSON config in Phase 1; instances, sessions,
-tasks, and results are persisted in SQLite.
+Agent definitions come from the JSON config; instances, sessions, tasks (including
+parent/child links), and results are persisted in SQLite.
+
+### Async API (Go clients)
+
+`App.Run` still executes one task inline for the CLI. For async work:
+
+```go
+task, _ := coreAPI.Submit(ctx, "assistant", "inspect this")
+child, _ := coreAPI.Delegate(ctx, task.ID, "assistant", "check details")
+go func() { _ = coreAPI.Serve(ctx) }() // blocking worker pool
+state, _ := coreAPI.Status(ctx, task.ID)
+_ = coreAPI.Shutdown(ctx)             // cancels in-flight work and waits
+```
+
+`max_concurrent` in config controls the worker pool size (default 1).
 
 ## Configuration
 
@@ -63,6 +79,7 @@ tasks, and results are persisted in SQLite.
 {
   "database_path": ".openteam/openteam.db",
   "default_harness": "mock",
+  "max_concurrent": 2,
   "harnesses": {
     "mock": {
       "type": "linejson",
@@ -80,7 +97,8 @@ tasks, and results are persisted in SQLite.
 
 `harnesses` entries are named configurations used by agents. `type` selects a
 registered adapter (`linejson` or `mock`). Capability hints can be supplied in
-`options`, for example `"sessions": "false"`.
+`options`, for example `"sessions": "false"`. `max_concurrent` is the async
+worker limit.
 
 ## Testing
 
@@ -97,7 +115,7 @@ pattern to start the mock host, then verifies emitted events, the persisted
 ## Roadmap
 
 1. Phase 1 — foundation and vertical slice (complete).
-2. Phase 2 — async task pump, delegation, cancellation.
+2. Phase 2 — async task pump, delegation, cancellation (complete).
 3. Phase 3 — Lua configuration and sandboxed extensions.
 4. Phase 4 — one real harness adapter (Pi or OpenCode).
 5. Phase 5 — remote execution and out-of-process extensions.

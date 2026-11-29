@@ -1,6 +1,7 @@
 {
   "data_dir": ".openteam",
   "default_harness": "mock",
+  "max_concurrent": 2,
   "harnesses": {
     "mock": {
       "type": "linejson",

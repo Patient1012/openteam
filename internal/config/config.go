@@ -40,6 +40,7 @@ type Config struct {
 	DataDir        string                          `json:"data_dir,omitempty"`
 	DatabasePath   string                          `json:"database_path,omitempty"`
 	DefaultHarness string                          `json:"default_harness,omitempty"`
+	MaxConcurrent  int                             `json:"max_concurrent,omitempty"`
 	Harnesses      map[string]HarnessConfig        `json:"harnesses,omitempty"`
 	Agents         map[string]core.AgentDefinition `json:"agents,omitempty"`
 }
@@ -47,10 +48,11 @@ type Config struct {
 // Default returns a minimal configuration with local storage paths.
 func Default() *Config {
 	return &Config{
-		DataDir:      ".openteam",
-		DatabasePath: ".openteam/openteam.db",
-		Harnesses:    make(map[string]HarnessConfig),
-		Agents:       make(map[string]core.AgentDefinition),
+		DataDir:       ".openteam",
+		DatabasePath:  ".openteam/openteam.db",
+		MaxConcurrent: 1,
+		Harnesses:     make(map[string]HarnessConfig),
+		Agents:        make(map[string]core.AgentDefinition),
 	}
 }
 
@@ -96,6 +98,9 @@ func Load(path string) (*Config, error) {
 func (c *Config) Validate() error {
 	if c.DatabasePath == "" && c.DataDir == "" {
 		return errors.New("config: database_path or data_dir is required")
+	}
+	if c.MaxConcurrent < 0 {
+		return errors.New("config: max_concurrent cannot be negative")
 	}
 	for name, entry := range c.Harnesses {
 		if strings.TrimSpace(entry.Type) == "" {

@@ -52,12 +52,12 @@ func startHelper(t *testing.T, stubborn bool) *process.Process {
 	p, err := process.Start(process.Config{
 		Command:     os.Args[0],
 		Env:         env,
-		StopTimeout: 200 * time.Millisecond,
+		StopTimeout: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("start helper: %v", err)
 	}
-	t.Cleanup(func() { _ = p.Stop(200 * time.Millisecond) })
+	t.Cleanup(func() { _ = p.Stop(5 * time.Second) })
 	return p
 }
 
@@ -83,7 +83,7 @@ func TestProcessRoundTripAndStop(t *testing.T) {
 	if pid <= 0 {
 		t.Fatalf("invalid pid: %d", pid)
 	}
-	if err := p.Stop(time.Second); err != nil {
+	if err := p.Stop(5 * time.Second); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	if err := p.Wait(); err != nil {

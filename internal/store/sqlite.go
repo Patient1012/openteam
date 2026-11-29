@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL,
+    parent_id TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL,
     state TEXT NOT NULL,
     result TEXT NOT NULL DEFAULT '',
@@ -81,6 +82,40 @@ CREATE INDEX IF NOT EXISTS idx_tasks_agent ON tasks(agent_id);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
+	}
+	if err := s.ensureTaskParentColumn(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureTaskParentColumn upgrades databases created before Phase 2.
+func (s *SQLite) ensureTaskParentColumn(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(tasks)`)
+	if err != nil {
+		return fmt.Errorf("store: inspect tasks table: %w", err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return fmt.Errorf("store: scan tasks schema: %w", err)
+		}
+		if name == "parent_id" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: read tasks schema: %w", err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("store: migrate parent_id: %w", err)
 	}
 	return nil
 }
@@ -271,10 +306,10 @@ func (s *SQLite) CreateTask(ctx context.Context, task *core.Task) error {
 		return errors.New("store: nil task")
 	}
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO tasks (id, agent_id, description, state, result, error, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(task.ID), string(task.AgentID), task.Description, string(task.State),
-		task.Result, task.Error, formatTime(task.CreatedAt), formatTime(task.UpdatedAt))
+INSERT INTO tasks (id, agent_id, parent_id, description, state, result, error, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(task.ID), string(task.AgentID), string(task.ParentID), task.Description,
+		string(task.State), task.Result, task.Error, formatTime(task.CreatedAt), formatTime(task.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("store: create task: %w", err)
 	}
@@ -286,9 +321,9 @@ func (s *SQLite) UpdateTask(ctx context.Context, task *core.Task) error {
 		return errors.New("store: nil task")
 	}
 	result, err := s.db.ExecContext(ctx, `
-UPDATE tasks SET agent_id=?, description=?, state=?, result=?, error=?, updated_at=? WHERE id=?`,
-		string(task.AgentID), task.Description, string(task.State), task.Result, task.Error,
-		formatTime(task.UpdatedAt), string(task.ID))
+UPDATE tasks SET agent_id=?, parent_id=?, description=?, state=?, result=?, error=?, updated_at=? WHERE id=?`,
+		string(task.AgentID), string(task.ParentID), task.Description, string(task.State),
+		task.Result, task.Error, formatTime(task.UpdatedAt), string(task.ID))
 	if err != nil {
 		return fmt.Errorf("store: update task: %w", err)
 	}
@@ -299,9 +334,9 @@ func (s *SQLite) GetTask(ctx context.Context, id core.ID) (*core.Task, error) {
 	var task core.Task
 	var created, updated string
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, agent_id, description, state, result, error, created_at, updated_at
+SELECT id, agent_id, parent_id, description, state, result, error, created_at, updated_at
 FROM tasks WHERE id = ?`, string(id)).Scan(
-		&task.ID, &task.AgentID, &task.Description, &task.State, &task.Result,
+		&task.ID, &task.AgentID, &task.ParentID, &task.Description, &task.State, &task.Result,
 		&task.Error, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -316,18 +351,34 @@ FROM tasks WHERE id = ?`, string(id)).Scan(
 
 func (s *SQLite) ListTasks(ctx context.Context, agentID core.ID) ([]core.Task, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, agent_id, description, state, result, error, created_at, updated_at
+SELECT id, agent_id, parent_id, description, state, result, error, created_at, updated_at
 FROM tasks WHERE agent_id = ? ORDER BY created_at`, string(agentID))
 	if err != nil {
 		return nil, fmt.Errorf("store: list tasks: %w", err)
 	}
+	return scanTasks(rows)
+}
+
+// ListQueuedTasks returns tasks still awaiting execution, including tasks that
+// were assigned before a restart.
+func (s *SQLite) ListQueuedTasks(ctx context.Context) ([]core.Task, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, agent_id, parent_id, description, state, result, error, created_at, updated_at
+FROM tasks WHERE state IN (?, ?) ORDER BY created_at`, string(core.TaskPending), string(core.TaskAssigned))
+	if err != nil {
+		return nil, fmt.Errorf("store: list queued tasks: %w", err)
+	}
+	return scanTasks(rows)
+}
+
+func scanTasks(rows *sql.Rows) ([]core.Task, error) {
 	defer rows.Close()
 	tasks := make([]core.Task, 0)
 	for rows.Next() {
 		var task core.Task
 		var created, updated string
-		if err := rows.Scan(&task.ID, &task.AgentID, &task.Description, &task.State,
-			&task.Result, &task.Error, &created, &updated); err != nil {
+		if err := rows.Scan(&task.ID, &task.AgentID, &task.ParentID, &task.Description,
+			&task.State, &task.Result, &task.Error, &created, &updated); err != nil {
 			return nil, fmt.Errorf("store: scan task: %w", err)
 		}
 		task.CreatedAt = parseTime(created)

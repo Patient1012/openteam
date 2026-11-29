@@ -144,3 +144,85 @@ append a new entry with the date and link it to the superseded entry.
   would make a second task fail or silently share state.
 - **Consequence:** Each task has an isolated process and clean shutdown. Caching
   becomes useful only after adapters support multiple sessions (Phase 2+).
+
+## 2026-11-29 — D012: Async coordinator grows from the synchronous path
+
+- **Context:** Phase 2 needs non-blocking submission and concurrent execution,
+  but Phase 1's `Execute` is covered by acceptance tests and used by the CLI.
+- **Decision:** Extract `prepare` (persist instance/session/task) and `runTask`
+  (harness lifecycle) from `Execute`. `Submit` enqueues prepared work for the
+  `Run` worker pool; `Execute` calls the same helpers inline.
+- **Alternatives:** Rewrite `Execute` on top of the queue and wait for events;
+  keep a separate async coordinator implementation.
+- **Reason:** Reusing helpers prevents divergent task semantics, while keeping
+  `Execute` blocking preserves the CLI and Phase 1 tests without a hidden
+  dependency on a running worker loop.
+- **Consequence:** Both paths share persistence and failure handling; tests
+  must cover both entry points.
+
+## 2026-11-29 — D013: Delegation is recorded, not autonomous
+
+- **Context:** The vision includes delegation, but an autonomous planner would
+  be speculative before real harnesses exist.
+- **Decision:** Add `Task.ParentID` and `Delegate(parentID, request)` so callers
+  can submit child tasks and the core records/emits the relationship. Harnesses
+  do not yet spawn children themselves.
+- **Alternatives:** Build an autonomous planner and agent-to-agent messaging in
+  Phase 2.
+- **Reason:** A parent/child record gives future agents a concrete primitive to
+  build on without pretending the coordinator can plan yet.
+- **Consequence:** `task.delegated` indicates a relationship recorded by a
+  client, not proof that an agent requested the work.
+
+## 2026-11-29 — D014: Persisted pending tasks are requeued on startup
+
+- **Context:** Submitting persists a task before it runs; a restart could leave
+  a pending row with no in-memory queue entry.
+- **Decision:** `Run` loads pending tasks from `store.ListQueuedTasks` and
+  enqueues them before starting workers. Tasks in `assigned` state are also
+  requeued because no worker could still own them after a restart.
+- **Alternatives:** Treat persisted tasks as abandoned and require clients to
+  resubmit.
+- **Reason:** The database is the durable source of task state; recovery should
+  not require client knowledge.
+- **Consequence:** A task interrupted after being assigned may run twice; this
+  is acceptable in Phase 2 and must be noted when idempotency is introduced.
+
+## 2026-11-29 — D015: Failure persistence uses a fresh context
+
+- **Context:** Phase 2 shutdown cancels the worker context, while `Shutdown`
+  promises that in-flight tasks are recorded as failed. Passing the cancelled
+  context to SQLite caused the failure update to be skipped.
+- **Decision:** `coordinator.fail` writes task/instance state and publishes the
+  failure using a short `context.Background()` timeout.
+- **Alternatives:** Ignore cancellation errors in the store; let callers record
+  failures themselves.
+- **Reason:** The failure record is part of the coordinator's contract and must
+  survive the event that caused it.
+- **Consequence:** Failure persistence is decoupled from request cancellation;
+  tests assert the failed state after shutdown.
+
+## 2026-11-29 — D016: `App.Run` stays synchronous; `App.Serve` runs the worker pool
+
+- **Context:** `App.Run(ctx, agent, message)` was the Phase 1 synchronous API
+  used by the CLI; adding a blocking worker-loop method under the same name
+  would collide and confuse clients.
+- **Decision:** Keep `App.Run` for one inline task and add `App.Serve(ctx)` for
+  the async worker pool.
+- **Alternatives:** Rename the Phase 1 method and update the CLI; make `Run`
+  auto-detect the call shape.
+- **Reason:** Preserves compatibility and makes the blocking nature of the
+  worker loop explicit at the call site.
+- **Consequence:** Clients wanting async work call `Submit`/`Delegate`, start
+  `Serve` in a goroutine, then `Shutdown`.
+
+## 2026-11-29 — D017: Subscription cancellation is safe after bus close
+
+- **Context:** `Bus.Close` closes subscription `Done` channels; a later
+  `Subscription.Cancel` attempted to close them again and panicked.
+- **Decision:** `Cancel` checks that the subscription is still registered before
+  closing `Done`; cancellation after bus closure is a no-op.
+- **Alternatives:** Require clients never to call Cancel after Close.
+- **Reason:** `defer sub.Cancel()` is idiomatic Go and must not panic when the
+  app closes the bus first.
+- **Consequence:** A regression test covers close-then-cancel.

@@ -74,6 +74,9 @@ func (b *Bus) Subscribe(buffer int) *Subscription {
 		once.Do(func() {
 			b.mu.Lock()
 			defer b.mu.Unlock()
+			if _, active := b.cancels[id]; !active {
+				return // bus already closed this subscription
+			}
 			delete(b.subs, id)
 			delete(b.cancels, id)
 			close(done)

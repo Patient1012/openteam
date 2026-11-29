@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -115,6 +116,76 @@ func TestInstanceSessionAndTaskPersistence(t *testing.T) {
 	tasks, err := st.ListTasks(ctx, inst.ID)
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("list tasks: %+v err=%v", tasks, err)
+	}
+}
+
+func TestQueuedTasksAndParentID(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	parent := core.NewChildTask(core.ID("agent_1"), "", "parent")
+	child := core.NewChildTask(core.ID("agent_1"), parent.ID, "child")
+	if err := st.CreateTask(ctx, parent); err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	if err := st.CreateTask(ctx, child); err != nil {
+		t.Fatalf("create child: %v", err)
+	}
+	queued, err := st.ListQueuedTasks(ctx)
+	if err != nil || len(queued) != 2 {
+		t.Fatalf("queued tasks: %+v err=%v", queued, err)
+	}
+	if queued[1].ParentID != parent.ID {
+		t.Fatalf("parent ID not persisted: %+v", queued[1])
+	}
+	if err := parent.Complete("done"); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if err := st.UpdateTask(ctx, parent); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	queued, err = st.ListQueuedTasks(ctx)
+	if err != nil || len(queued) != 1 || queued[0].ID != child.ID {
+		t.Fatalf("queued after completion: %+v err=%v", queued, err)
+	}
+}
+
+func TestMigratesPhase1Database(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "phase1.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	_, err = legacy.ExecContext(ctx, `
+CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    description TEXT NOT NULL,
+    state TEXT NOT NULL,
+    result TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)`)
+	if err != nil {
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	st, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	task := core.NewChildTask(core.ID("agent_1"), core.ID("parent_1"), "legacy")
+	if err := st.CreateTask(ctx, task); err != nil {
+		t.Fatalf("create after migration: %v", err)
+	}
+	got, err := st.GetTask(ctx, task.ID)
+	if err != nil || got.ParentID != "parent_1" {
+		t.Fatalf("migrated task: %+v err=%v", got, err)
 	}
 }
 

@@ -21,6 +21,8 @@ const (
 	MessageCompleted Type = "message.completed"
 	ToolStarted      Type = "tool.started"
 	ToolCompleted    Type = "tool.completed"
+	TaskQueued       Type = "task.queued"
+	TaskDelegated    Type = "task.delegated"
 	TaskAssigned     Type = "task.assigned"
 	TaskCompleted    Type = "task.completed"
 	TaskFailed       Type = "task.failed"
