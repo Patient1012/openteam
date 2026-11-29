@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -221,6 +222,46 @@ func waitForEventCount(t *testing.T, sub *event.Subscription, typ event.Type, wa
 		case <-deadline:
 			t.Fatalf("got %d %q events, wanted %d", count, typ, want)
 		}
+	}
+}
+
+func TestLuaConfigEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openteam.lua")
+	script := fmt.Sprintf(`
+config {
+    database_path = %q,
+    default_harness = "mock",
+    max_concurrent = 2,
+}
+harness("mock", {
+    type = "linejson",
+    command = %q,
+    env = {"OPENTEAM_APP_HELPER=1"},
+})
+agent("assistant", {instructions = "You are a helpful test agent."})
+`, filepath.Join(dir, "openteam.db"), os.Args[0])
+	if err := os.WriteFile(configPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("write lua config: %v", err)
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("load lua config: %v", err)
+	}
+	a, err := app.New(cfg)
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+
+	task, err := a.Run(ctx, "assistant", "hello")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if task.State != core.TaskCompleted || task.Result != "echo: hello" {
+		t.Fatalf("unexpected task from Lua config: %+v", task)
 	}
 }
 

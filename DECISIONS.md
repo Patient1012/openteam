@@ -226,3 +226,57 @@ append a new entry with the date and link it to the superseded entry.
 - **Reason:** `defer sub.Cancel()` is idiomatic Go and must not panic when the
   app closes the bus first.
 - **Consequence:** A regression test covers close-then-cancel.
+
+## 2026-11-29 — D018: gopher-lua as the embedded runtime
+
+- **Context:** Phase 3 needs an embedded Lua interpreter that is pure Go and
+  can be embedded without CGO or external processes.
+- **Decision:** Use `github.com/yuin/gopher-lua` (latest stable v1.1.x) inside
+  `internal/lua`; no other Lua dependency is added.
+- **Alternatives:** `aarzilli/golua` (CGO), shelling out to a `lua` binary,
+  writing a Lua parser from scratch.
+- **Reason:** Pure Go keeps the core portable; the dependency stays confined to
+  the Lua package and config loader.
+- **Consequence:** Sandboxing depends on gopher-lua's ability to open selected
+  libraries and to check a context during execution; tests cover both.
+
+## 2026-11-29 — D019: Lua config uses an explicit DSL, not a general Go bridge
+
+- **Context:** A generic "call any Go function from Lua" bridge would quietly
+  expand the attack surface and make config hard to audit.
+- **Decision:** Scripts may call only `config`, `harness`, and `agent` with Lua
+  tables of allow-listed fields. The callbacks validate types and write into a
+  Go builder. No Go objects, methods, file APIs, or `eval` are exposed.
+- **Alternatives:** Expose the whole `config.Config` structure via reflection;
+  let scripts return arbitrary tables interpreted by Go without validation.
+- **Reason:** Configuration is data; an allow-list gives clear errors and keeps
+  the sandbox boundary reviewable.
+- **Consequence:** New config fields require an explicit Go callback change;
+  unknown fields are rejected rather than ignored.
+
+## 2026-11-29 — D020: Lua loading is selected by file extension
+
+- **Context:** Existing users have JSON configs and the CLI defaults to
+  `openteam.json`; changing the format silently would be a breaking change.
+- **Decision:** `config.Load` sends `.lua` files to `LoadLua` and all other
+  paths to the existing JSON loader. Both share normalization and validation.
+- **Alternatives:** Auto-detect by content; add a `--format` flag; replace JSON.
+- **Reason:** Extension dispatch is predictable, preserves compatibility, and
+  needs no new CLI flag.
+- **Consequence:** A Lua config must use a `.lua` suffix; JSON remains the
+  default for existing paths.
+
+## 2026-11-29 — D021: Lua execution is context-bounded and side-effect free
+
+- **Context:** An infinite loop or an unexpected `print` in a config script
+  must not hang or pollute the core process.
+- **Decision:** Each Lua state is bound to a `context.Context` with a timeout,
+  opens only `base`, `string`, `table`, and `math`, makes `print` a no-op, and
+  installs clear denial stubs for OS/file/package/debug and dynamic loading
+  functions.
+- **Alternatives:** Trust config authors; use OS-level process isolation for
+  every config load.
+- **Reason:** Config is trusted but still must be bounded; process isolation
+  is disproportionate for a local config file.
+- **Consequence:** Tests assert forbidden calls fail and an infinite loop is
+  stopped by the deadline.

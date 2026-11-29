@@ -22,11 +22,11 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 || args[0] != "run" {
-		fmt.Fprintln(os.Stderr, "usage: openteam run -config FILE -agent NAME -message TEXT")
+		fmt.Fprintln(os.Stderr, "usage: openteam run -config FILE(.json|.lua) -agent NAME -message TEXT")
 		return errors.New("missing run command")
 	}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	configPath := fs.String("config", "openteam.json", "path to JSON configuration")
+	configPath := fs.String("config", "openteam.json", "path to JSON or Lua (.lua) configuration")
 	agent := fs.String("agent", "", "configured agent name")
 	text := fs.String("message", "", "message to send")
 	if err := fs.Parse(args[1:]); err != nil {

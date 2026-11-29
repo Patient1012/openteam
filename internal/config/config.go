@@ -1,5 +1,5 @@
-// Package config loads declarative configuration. Lua support is planned for a
-// later phase; Phase 1 uses JSON with the standard library only.
+// Package config loads declarative configuration from JSON or a sandboxed Lua
+// DSL. Both formats share the same validation and normalization.
 package config
 
 import (
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/noah/openteam/internal/core"
@@ -56,11 +57,15 @@ func Default() *Config {
 	}
 }
 
-// Load reads a JSON config file. Missing values are filled with defaults; the
-// map key of each agent is used as its name and as its ID when needed.
+// Load reads a config file. A .lua extension selects the Lua DSL; every other
+// path is parsed as JSON. Missing values are filled with defaults; the map key
+// of each agent is used as its name and as its ID when needed.
 func Load(path string) (*Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("config: path is required")
+	}
+	if strings.EqualFold(filepath.Ext(path), ".lua") {
+		return LoadLua(path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -70,6 +75,12 @@ func Load(path string) (*Config, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("config: parse %q: %w", path, err)
 	}
+	normalize(cfg)
+	return cfg, nil
+}
+
+// normalize fills derived fields shared by JSON and Lua loading.
+func normalize(cfg *Config) {
 	if cfg.Harnesses == nil {
 		cfg.Harnesses = make(map[string]HarnessConfig)
 	}
@@ -91,7 +102,6 @@ func Load(path string) (*Config, error) {
 		}
 		cfg.Agents[name] = def
 	}
-	return cfg, nil
 }
 
 // Validate checks references between agents and harnesses.

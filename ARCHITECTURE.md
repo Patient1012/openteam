@@ -120,10 +120,32 @@ not `database/sql` or a driver.
 ### `internal/config`
 
 File-based configuration with defaults. JSON is the Phase 1 format so the
-vertical slice has no parser dependency; Lua becomes an additional source in
-Phase 3. Config describes harness specs and agent definitions; it does not
-execute arbitrary code. The definition map key is the agent name and default
-ID, and a missing harness falls back to `default_harness`.
+vertical slice has no parser dependency; Lua is added as an additional source
+in Phase 3 (see below). Config describes harness specs and agent definitions;
+the definition map key is the agent name and default ID, and a missing harness
+falls back to `default_harness`. JSON loading is unchanged.
+
+#### Phase 3 Lua layer
+
+To keep Lua out of the core runtime machinery, Phase 3 added two narrow pieces:
+
+- `internal/lua` owns the embedded interpreter. It opens only safe standard
+  libraries (`base`, `string`, `table`, `math`), replaces `print` with a no-op,
+  and installs explicit denial stubs for `os`, `io`, `package`, `debug`,
+  `require`, `module`, `load*`, `dofile`, `collectgarbage`, and `newproxy`. Each
+  created state is bound to a `context.Context` so a script cannot run forever.
+- `internal/config` owns the Lua DSL. Go callbacks named `config`, `harness`,
+  and `agent` are the only way a script can describe configuration. They accept
+  plain Lua tables, validate an allow-list of field names and types, and write
+  into a Go `Config` builder. Scripts never receive Go values, file handles, or
+  a generic `eval` function. Missing top-level fields preserve JSON-equivalent
+  defaults.
+- `config.Load` dispatches on file extension: `.lua` uses the DSL loader; every
+  other path remains JSON. Both paths share one normalization step so agent
+  names, IDs, and default harnesses behave identically.
+
+Workflows, extension plugins, and agent-authored Lua are explicitly out of
+scope; only trusted configuration files are executed, inside the sandbox.
 
 ### `internal/coordinator` and `internal/app`
 

@@ -145,11 +145,33 @@ autonomous agent planning is introduced.
   **Deps:** 2.1–2.5. **Accept:** clean checks and current docs; implementation
   commit `83bce2c` plus a docs-only follow-up.
 
-### Phase 3 — Configuration and Lua layer
+### Phase 3 — Configuration and Lua layer (in progress: final commit)
 
-- Lua-based config and agent definitions via an embedded Lua runtime, with an
-  explicit allow-listed Go API and no unrestricted OS access.
-- Tests: load Lua definition, deny forbidden API, sandbox boundaries.
+Goal: agent definitions and harness configuration can be written in Lua using a
+small declarative DSL. The Lua environment is embedded, explicitly allow-listed,
+and cannot reach OS, file, package, or debug facilities. JSON remains supported.
+Workflows and extension plugins are **not** part of this phase.
+
+- [x] 3.1 Add an embedded Lua runtime package (`internal/lua`) with a sandboxed
+  state: only safe standard libraries, explicit denial stubs for `os`, `io`,
+  `package`, `debug`, `require`, `loadfile`, `dofile`, `load`, and `print` made
+  side-effect free; execution bounded by `context.Context`. **Deps:** Phase 2.
+  **Accept:** tests load a safe script, deny each forbidden API with a clear
+  error, and stop an infinite loop within a timeout.
+- [x] 3.2 Implement the Lua config DSL in `internal/config`: `config`,
+  `harness`, and `agent` Go callbacks with strict field-name/type validation,
+  `LoadLua`, and shared normalization with JSON loading. **Deps:** 3.1.
+  **Accept:** a Lua file produces the same normalized `Config` shape as JSON;
+  unknown fields and wrong types fail with context-rich errors; existing JSON
+  tests still pass.
+- [x] 3.3 Dispatch `config.Load` by file extension (`.lua` → Lua, otherwise
+  JSON) and wire the CLI/docs: update CLI help, add `config.example.lua`, and
+  cover an end-to-end app run from a Lua config. **Deps:** 3.2. **Accept:**
+  app integration test runs the mock harness from Lua config; CLI smoke test
+  with a Lua config prints `echo: hello`.
+- [~] 3.4 Update `ARCHITECTURE.md`, `DECISIONS.md`, `README.md`, and this plan;
+  run `go test ./...`, `go test -race ./...`, `go vet ./...`, and commit.
+  **Deps:** 3.1–3.3. **Accept:** clean checks and current docs.
 
 ### Phase 4 — Real harness adapters
 
@@ -203,3 +225,9 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   `83bce2c` contains the implementation; a docs-only follow-up marks 2.6
   complete. No blockers. Next session: read the three docs, then start Phase 3
   (Lua config and sandbox).
+- 2026-11-29: Implemented Phase 3 tasks 3.1–3.3: sandboxed gopher-lua runtime,
+  strict `config`/`harness`/`agent` DSL, extension-based loading, Lua example,
+  and end-to-end app/CLI runs from Lua config. Fixed missing top-level Lua
+  fields overwriting JSON-equivalent defaults. `go test ./...`,
+  `go test -race ./...`, and `go vet ./...` pass. Remaining: final commit for
+  3.4. Next session: Phase 4 (real harness adapter).
