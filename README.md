@@ -5,15 +5,15 @@ agents. This repository contains the **Go core only**: process management, a
 universal harness interface, events, tasks, configuration, and persistence.
 The TUI is a client of this core and is intentionally not part of it.
 
-Status: **Phase 4 OpenCode adapter implemented**. The core starts a harness as
-a headless subprocess, sends it a message, receives typed events, records the
+Status: **Phase 4 real adapters implemented**. The core starts a harness as a
+headless subprocess, sends it a message, receives typed events, records the
 task result in SQLite, and shuts the process down cleanly. Clients can submit
 tasks asynchronously, run a bounded worker pool, delegate child tasks, recover
 pending tasks after a restart, and shut down deterministically. Configuration
 can be written in JSON or in a sandboxed Lua DSL, which selects a harness like
-a plugin. A real OpenCode adapter speaks ACP v1 over stdio and is verified
-against a mock ACP host; a live provider smoke test is still pending. No Pi
-adapter, TUI, or extension system is included yet.
+a plugin. Real OpenCode (ACP v1) and Pi (RPC JSONL) adapters are verified against
+mock hosts; live provider smoke tests are still pending. No TUI or extension
+system is included yet.
 
 Repository: https://github.com/Patient1012/openteam
 
@@ -27,6 +27,7 @@ rationale.
 cmd/openteam/              headless CLI client
 cmd/mockharness/           mock linejson harness process for tests and demos
 cmd/mockacp/               mock ACP agent process for tests and demos
+cmd/mockpirpc/             mock Pi RPC agent process for tests and demos
 internal/core/             agent definitions/instances, tasks, sessions, IDs
 internal/message/          harness-neutral message format
 internal/event/            typed events and in-process bus
@@ -36,6 +37,8 @@ internal/harness/linejson/ newline-delimited JSON protocol adapter
 internal/harness/mockhost/ shared linejson mock process implementation
 internal/harness/opencode/ OpenCode ACP v1 client adapter
 internal/harness/acphost/  shared mock ACP agent implementation
+internal/harness/pi/       Pi RPC JSONL client adapter
+internal/harness/pihost/   shared mock Pi RPC agent implementation
 internal/process/          local os/exec subprocess lifecycle
 internal/store/            persistence interface + SQLite implementation
 internal/config/           declarative JSON configuration and Lua DSL
@@ -107,7 +110,7 @@ JSON is selected for every path except `.lua` files:
 ```
 
 `harnesses` entries are named configurations used by agents. `type` selects a
-registered adapter (`linejson` or `mock`). Capability hints can be supplied in
+registered adapter (`linejson`, `mock`, `opencode`, or `pi`). Capability hints can be supplied in
 `options`, for example `"sessions": "false"`. `max_concurrent` is the async
 worker limit.
 
@@ -179,6 +182,41 @@ Tool calls become `tool.started`/`tool.completed`, streamed agent text becomes
 requests the headless core cannot serve are answered with a JSON-RPC
 method-not-found error instead of hanging.
 
+### Pi (RPC)
+
+Pi's `--mode rpc` is a different JSONL protocol: commands carry a `type` and an
+optional `id`, responses carry `success`, and events stream independently. See
+[config.example.pi.lua](config.example.pi.lua) for a complete Pi entry:
+
+```lua
+harness("pi", {
+    type = "pi",
+    command = "pi",
+    args = {"--mode", "rpc"},
+    dir = "/absolute/path/to/workspace",
+    options = {model = "anthropic/claude-sonnet-4-20250514"},
+})
+```
+
+`command` defaults to `pi` and `args` defaults to `{"--mode", "rpc"}`. The
+adapter opens a fresh session with `new_session`, optionally applies `set_model`,
+sends `prompt`, and completes the task when `agent_end` arrives — the prompt
+response only means the prompt was accepted. `abort` cancels work on shutdown.
+
+Pi options:
+
+| Option | Values | Meaning |
+| --- | --- | --- |
+| `model` | `provider/modelId` | Sent to Pi's `set_model`; omit to use Pi's configured default. A bare model id is rejected. |
+| `cwd` | absolute path | Alternative to `dir` for Pi's working directory and project config. |
+| `tools`, `interrupt`, `managed_models` | `true`/`false` | Capability hints. `sessions` is always false until a Pi `SessionManager` exists. |
+
+Pi has no system-prompt command, so agent instructions are prepended to the
+prompt text, separated by a blank line. Streaming `text_delta` events become
+`message.updated`; `tool_execution_start/end` become tool events; `agent_end`
+messages supply the final result. Extension errors and failed auto-retries are
+surfaced as `agent.error`.
+
 ## Testing
 
 ```sh
@@ -188,15 +226,17 @@ go vet ./...
 ```
 
 The end-to-end tests use the test-binary helper-process pattern. `internal/app`
-verifies the linejson mock and the OpenCode ACP adapter through the full app:
-typed events, persisted `"echo: hello"` results, the stopped instance, and
-clean shutdown. ACP protocol fixtures come from `internal/harness/acphost`,
-shared with `cmd/mockacp`; no live provider credentials are needed for tests.
+verifies the linejson mock, the OpenCode ACP adapter, and the Pi RPC adapter
+through the full app: typed events, persisted `"echo: hello"` results, the
+stopped instance, and clean shutdown. Protocol fixtures come from
+`internal/harness/acphost` and `internal/harness/pihost`, shared with
+`cmd/mockacp` and `cmd/mockpirpc`; no live provider credentials are needed for
+tests.
 
 ## Roadmap
 
 1. Phase 1 — foundation and vertical slice (complete).
 2. Phase 2 — async task pump, delegation, cancellation (complete).
 3. Phase 3 — Lua configuration and sandbox (complete).
-4. Phase 4 — OpenCode ACP adapter (implemented; live smoke test pending), then Pi.
+4. Phase 4 — OpenCode ACP and Pi RPC adapters (implemented; live smoke tests pending).
 5. Phase 5 — remote execution and out-of-process extensions.

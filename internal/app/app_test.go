@@ -14,6 +14,7 @@ import (
 	"github.com/Patient1012/openteam/internal/event"
 	"github.com/Patient1012/openteam/internal/harness/acphost"
 	"github.com/Patient1012/openteam/internal/harness/mockhost"
+	"github.com/Patient1012/openteam/internal/harness/pihost"
 	"github.com/Patient1012/openteam/internal/store"
 )
 
@@ -26,6 +27,9 @@ func TestMain(m *testing.M) {
 		return
 	case "acp":
 		acphost.Main()
+		return
+	case "pi":
+		pihost.Main()
 		return
 	}
 	os.Exit(m.Run())
@@ -183,6 +187,77 @@ drain:
 	sessions, err := a.Store.ListSessions(ctx, inst.ID)
 	if err != nil || len(sessions) != 1 || sessions[0].ExternalRef != "ses_mock" {
 		t.Fatalf("ACP session not persisted: %+v err=%v", sessions, err)
+	}
+}
+
+// TestPiEndToEnd proves the Pi RPC adapter works through the app: a mock Pi
+// process accepts a prompt, streams events, and shuts down with the task.
+func TestPiEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := config.Default()
+	cfg.DatabasePath = filepath.Join(t.TempDir(), "openteam.db")
+	cfg.DefaultHarness = "pi"
+	cfg.Harnesses["pi"] = config.HarnessConfig{
+		Type:    "pi",
+		Command: os.Args[0],
+		Env:     []string{"OPENTEAM_APP_HELPER=pi"},
+		Dir:     t.TempDir(),
+	}
+	cfg.Agents["assistant"] = core.AgentDefinition{
+		Name:         "assistant",
+		Harness:      "pi",
+		Instructions: "You are a helpful test agent.",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate test config: %v", err)
+	}
+
+	a, err := app.New(cfg)
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+	sub := a.Bus.Subscribe(64)
+	defer sub.Cancel()
+
+	task, err := a.Run(ctx, "assistant", "hello")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if task.State != core.TaskCompleted || task.Result != "echo: hello" {
+		t.Fatalf("unexpected task result: %+v", task)
+	}
+
+	counts := make(map[event.Type]int)
+drain:
+	for {
+		select {
+		case e := <-sub.C():
+			counts[e.Type]++
+		default:
+			break drain
+		}
+	}
+	for _, typ := range []event.Type{
+		event.TaskAssigned, event.AgentStarted, event.MessageStarted,
+		event.MessageCompleted, event.TaskCompleted, event.AgentStopped,
+	} {
+		if counts[typ] == 0 {
+			t.Errorf("missing event %q (counts: %v)", typ, counts)
+		}
+	}
+	if counts[event.AgentError] > 0 {
+		t.Errorf("unexpected agent errors: %d", counts[event.AgentError])
+	}
+
+	inst, err := a.Store.GetAgentInstance(ctx, task.AgentID)
+	if err != nil {
+		t.Fatalf("get instance: %v", err)
+	}
+	sessions, err := a.Store.ListSessions(ctx, inst.ID)
+	if err != nil || len(sessions) != 1 || sessions[0].ExternalRef != "ses_mock" {
+		t.Fatalf("Pi session not persisted: %+v err=%v", sessions, err)
 	}
 }
 

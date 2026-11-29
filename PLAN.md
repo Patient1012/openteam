@@ -174,11 +174,11 @@ Workflows and extension plugins are **not** part of this phase.
   **Deps:** 3.1–3.3. **Accept:** clean checks and current docs; implementation
   commit `49e06d6` plus a docs-only follow-up.
 
-### Phase 4 — Real harness adapters (current: OpenCode first)
+### Phase 4 — Real harness adapters (OpenCode and Pi implemented)
 
-Goal: one real harness behind the universal interface, selected as a
-plugin-like unit from Lua/JSON config, with honest capability reporting and
-deterministic protocol tests. No provider credentials in CI.
+Goal: real harnesses behind the universal interface, selected as plugin-like
+units from Lua/JSON config, with honest capability reporting and deterministic
+protocol tests. No provider credentials in CI.
 
 - [x] 4.1 Implement `internal/harness/opencode`: ACP v1 JSON-RPC client over
   `opencode acp` stdio, version negotiation, `session/new`, `session/prompt`,
@@ -201,7 +201,21 @@ deterministic protocol tests. No provider credentials in CI.
 - [x] 4.5 Update `ARCHITECTURE.md`, `DECISIONS.md`, `README.md`, and this plan;
   run `go test ./...`, `go test -race ./...`, `go vet ./...`, and commit.
   **Deps:** 4.1–4.3. **Accept:** clean checks and current docs.
-- Pi is deliberately deferred until the OpenCode path is live-verified.
+- [x] 4.6 Implement `internal/harness/pi`: Pi RPC JSONL client over
+  `pi --mode rpc`, `new_session`, optional `set_model`, `prompt`, `abort`,
+  `agent_end`-based completion, streamed text/tool translation, and instruction
+  prefixing (D027–D028). **Deps:** Phase 3. **Accept:** adapter tests verify
+  model selection, bad stop reasons, event translation, and clean shutdown.
+- [x] 4.7 Register the `pi` factory in `internal/app` and add
+  `config.example.pi.lua`. **Deps:** 4.6. **Accept:** app-level Lua-style config
+  completes a task against a mock Pi RPC host; invalid model options fail early.
+- [x] 4.8 Add `internal/harness/pihost` and `cmd/mockpirpc` for deterministic
+  Pi protocol fixtures shared by adapter, app, and CLI smoke tests.
+  **Deps:** 4.6. **Accept:** tests assert session persistence and typed events
+  without provider credentials.
+- [ ] 4.9 Run live smoke tests for OpenCode and Pi with signed-in provider
+  credentials; record any protocol differences. **Deps:** 4.4/4.8. **Accept:**
+  real prompts complete through the CLI with both adapters.
 
 ### Phase 5 — Extensions and remote execution
 
@@ -269,4 +283,13 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   `go test -race ./...`, and `go vet ./...` pass. A CLI smoke run from
   `config.example.opencode.lua` with `cmd/mockacp` printed
   `task ...: completed` and `echo: hello`. Next step: 4.4 live OpenCode smoke
-  test with provider credentials; then Pi.
+  test with provider credentials. Committed as `fb2d94c` and pushed.
+- 2026-11-29: Implemented Phase 4 Pi RPC adapter (D027–D028). Added
+  `internal/harness/pi`, `internal/harness/pihost`, `cmd/mockpirpc`, the `pi`
+  registry factory, and `config.example.pi.lua`. Adapter and app tests cover
+  model selection, streamed text/tool events, instruction prefixing, bad stop
+  reasons, session persistence, and clean shutdown. Docs and plan updated.
+  `go test ./...`, `go test -race ./...`, and `go vet ./...` pass. A CLI smoke
+  run from `config.example.pi.lua` with `cmd/mockpirpc` printed
+  `task ...: completed` and `echo: hello`. Next step: 4.9 live smoke tests for
+  OpenCode and Pi with provider credentials.

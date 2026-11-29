@@ -19,6 +19,7 @@ import (
 	"github.com/Patient1012/openteam/internal/harness/linejson"
 	"github.com/Patient1012/openteam/internal/harness/mock"
 	"github.com/Patient1012/openteam/internal/harness/opencode"
+	"github.com/Patient1012/openteam/internal/harness/pi"
 	"github.com/Patient1012/openteam/internal/message"
 	"github.com/Patient1012/openteam/internal/store"
 )
@@ -63,6 +64,16 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	if err := registry.Register("opencode", func(spec harness.Spec) (harness.Harness, error) {
 		h, err := opencode.New("opencode", spec, opencode.CapabilitiesFromOptions(spec.Options))
+		if err != nil {
+			return nil, err
+		}
+		return h, nil
+	}); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	if err := registry.Register("pi", func(spec harness.Spec) (harness.Harness, error) {
+		h, err := pi.New("pi", spec, pi.CapabilitiesFromOptions(spec.Options))
 		if err != nil {
 			return nil, err
 		}

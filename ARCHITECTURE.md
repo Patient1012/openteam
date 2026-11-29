@@ -123,6 +123,21 @@ tests, and `cmd/mockacp`. It produces protocol fixtures (streamed message
 chunks, tool calls, permission requests, stop reasons) without a provider or
 network access. It is test infrastructure, not a product harness.
 
+### `internal/harness/pi`, `internal/harness/pihost`, `cmd/mockpirpc`
+
+Phase 4 also adds a real client for Pi RPC mode. `pi` speaks Pi's JSONL command
+protocol over the stdin/stdout of `pi --mode rpc`. It opens a fresh session,
+optionally selects a model, sends prompts, waits for the asynchronous
+`agent_end` event rather than treating the prompt response as completion, and
+translates Pi's streaming/tool events into the same typed core events used by
+every other adapter. `abort` provides interrupt-on-shutdown.
+
+`pihost` is a small mock Pi RPC agent shared by adapter tests, app integration
+tests, and `cmd/mockpirpc`. It emits text deltas, tool execution, and stop
+reasons without a provider or network access. Pi has no system prompt command,
+so `pi.Adapter` prepends agent instructions to each prompt; the mock strips that
+prefix when echoing so tests can assert the user result.
+
 ### `internal/store`
 
 `store.Store` is the persistence boundary. The SQLite implementation
@@ -202,7 +217,7 @@ Additive changes: `Task.ParentID`, `task.queued`/`task.delegated`, and
 databases continue to open. `App.Run` remains the synchronous single-task API;
 `App.Serve` starts the async worker loop.
 
-#### Phase 4 OpenCode adapter
+#### Phase 4 real adapters
 
 The app registry gains an `opencode` factory; a Lua `harness("name", {type =
 "opencode", ...})` block selects it as a plugin-like unit with no core code
@@ -222,6 +237,16 @@ does not advertise ACP `systemPrompt` support (as OpenCode currently does not),
 its instructions are sent as assistant-audience context blocks with each prompt
 instead of being silently dropped. No remote runner or out-of-process extension
 is involved.
+
+The `pi` factory follows the same plugin-style selection path with `type =
+"pi"`. `pi.New` defaults the command to `pi` and args to `--mode rpc`, requires a
+`provider/id` model option when one is supplied, and reports the same
+conservative capabilities. The adapter completes a task on `agent_end`, using
+the assistant message stop reason to reject `error`/`aborted` turns and the
+aggregated text deltas (or the `agent_end` messages) as the task result. Because
+Pi RPC commands address one implicit session, the harness `SessionRef` carries
+the `sessionId` from `get_state`; `Sessions` remains false because there is no
+`SessionManager`. Shutdown sends `abort` before stopping the process.
 
 ## Concurrency and lifecycle
 

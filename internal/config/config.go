@@ -15,8 +15,8 @@ import (
 )
 
 // HarnessConfig describes one harness available to agents. Name is the key in
-// Config.Harnesses; Type selects a registered factory such as "linejson" or
-// "opencode". A Lua harness(...) block is the declarative plugin entry point
+// Config.Harnesses; Type selects a registered factory such as "linejson",
+// "opencode", or "pi". A Lua harness(...) block is the declarative plugin entry point
 // for any registered type.
 type HarnessConfig struct {
 	Type    string            `json:"type"`

@@ -353,3 +353,32 @@ append a new entry with the date and link it to the superseded entry.
   quality or provider availability.
 - **Consequence:** A live OpenCode smoke test remains a manual verification
   step before Phase 4 is declared fully complete.
+
+## 2026-11-29 — D027: Pi integration uses RPC mode, not `pi print` output
+
+- **Context:** Phase 4's second harness is Pi. Pi offers a JSONL RPC mode in
+  addition to print-oriented CLI output.
+- **Decision:** Implement `internal/harness/pi` as a client of `pi --mode rpc`
+  behind `harness.Harness`. Do not parse human-readable terminal output.
+- **Alternatives:** Use `pi -p` and capture stdout; embed Pi as a library;
+  implement an OpenCode-style ACP shim around Pi.
+- **Reason:** RPC mode is structured, supports streaming events and abort, and
+  keeps process lifecycle identical to the other adapters.
+- **Consequence:** The adapter correlates responses by `id`, waits for
+  `agent_end` rather than the prompt response, and defaults args to
+  `--mode rpc`.
+
+## 2026-11-29 — D028: Pi instructions are prompt context, not a system prompt
+
+- **Context:** Pi RPC has no system-prompt or instruction command. Dropping
+  `AgentDefinition.Instructions` would make the harness ignore agent config.
+- **Decision:** Prepend instructions to each prompt text, separated by a blank
+  line, and require `model` options in `provider/id` form for `set_model`.
+- **Alternatives:** Write an instruction file into the cwd; use an extension;
+  omit instructions for Pi.
+- **Reason:** A prefix is supported by every provider and needs no extra Pi
+  extension. The blank line gives mock fixtures a stable way to echo only the
+  user message.
+- **Consequence:** The mock Pi host strips that prefix; real prompts include
+  instructions. `pi.SessionManager` is still not implemented, so capabilities
+  report `Sessions: false`.
