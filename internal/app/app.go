@@ -15,8 +15,10 @@ import (
 	"github.com/Patient1012/openteam/internal/coordinator"
 	"github.com/Patient1012/openteam/internal/core"
 	"github.com/Patient1012/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/extension"
 	"github.com/Patient1012/openteam/internal/harness"
 	"github.com/Patient1012/openteam/internal/harness/linejson"
+	"github.com/Patient1012/openteam/internal/harness/lua"
 	"github.com/Patient1012/openteam/internal/harness/mock"
 	"github.com/Patient1012/openteam/internal/harness/opencode"
 	"github.com/Patient1012/openteam/internal/harness/pi"
@@ -29,6 +31,7 @@ type App struct {
 	Config      *config.Config
 	Bus         *event.Bus
 	Store       store.Store
+	Extensions  *extension.Manager
 	Coordinator *coordinator.Coordinator
 }
 
@@ -49,18 +52,23 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 
+	bus := event.NewBus()
+	fail := func(err error) (*App, error) {
+		_ = st.Close()
+		bus.Close()
+		return nil, err
+	}
+
 	registry := harness.NewRegistry()
 	if err := registry.Register("linejson", func(spec harness.Spec) (harness.Harness, error) {
 		return linejson.New("linejson", spec, capabilitiesFromOptions(spec.Options)), nil
 	}); err != nil {
-		_ = st.Close()
-		return nil, err
+		return fail(err)
 	}
 	if err := registry.Register("mock", func(harness.Spec) (harness.Harness, error) {
 		return mock.New(), nil
 	}); err != nil {
-		_ = st.Close()
-		return nil, err
+		return fail(err)
 	}
 	if err := registry.Register("opencode", func(spec harness.Spec) (harness.Harness, error) {
 		h, err := opencode.New("opencode", spec, opencode.CapabilitiesFromOptions(spec.Options))
@@ -69,8 +77,7 @@ func New(cfg *config.Config) (*App, error) {
 		}
 		return h, nil
 	}); err != nil {
-		_ = st.Close()
-		return nil, err
+		return fail(err)
 	}
 	if err := registry.Register("pi", func(spec harness.Spec) (harness.Harness, error) {
 		h, err := pi.New("pi", spec, pi.CapabilitiesFromOptions(spec.Options))
@@ -79,11 +86,23 @@ func New(cfg *config.Config) (*App, error) {
 		}
 		return h, nil
 	}); err != nil {
-		_ = st.Close()
-		return nil, err
+		return fail(err)
 	}
 
-	bus := event.NewBus()
+	extensions := extension.NewManager(bus)
+	loadCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := extensions.Load(loadCtx, cfg.Extensions); err != nil {
+		_ = extensions.Close()
+		return fail(fmt.Errorf("app: load extensions: %w", err))
+	}
+	for _, registration := range extensions.HarnessRegistrations() {
+		if err := registry.Register(registration.Name, lua.NewFactory(registration)); err != nil {
+			_ = extensions.Close()
+			return fail(fmt.Errorf("app: register Lua harness %q: %w", registration.Name, err))
+		}
+	}
+
 	lookup := &resolver{cfg: cfg, registry: registry}
 	coord := coordinator.New(lookup, st, bus,
 		coordinator.WithMaxConcurrent(cfg.MaxConcurrent),
@@ -92,6 +111,7 @@ func New(cfg *config.Config) (*App, error) {
 		Config:      cfg,
 		Bus:         bus,
 		Store:       st,
+		Extensions:  extensions,
 		Coordinator: coord,
 	}, nil
 }
@@ -160,13 +180,22 @@ func (a *App) Shutdown(ctx context.Context) error {
 	return a.Coordinator.Shutdown(ctx)
 }
 
-// Close shuts down coordination, then releases the bus and database.
+// Close shuts down coordination, extensions, the bus, and the database.
 func (a *App) Close() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = a.Coordinator.Shutdown(shutdownCtx)
+	var errs []error
+	if a.Extensions != nil {
+		if err := a.Extensions.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	a.Bus.Close()
-	return a.Store.Close()
+	if err := a.Store.Close(); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // resolver creates a fresh harness instance per task in Phase 1. Caching can be

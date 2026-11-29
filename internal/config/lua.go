@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -19,19 +20,23 @@ import (
 const luaLoadTimeout = 2 * time.Second
 
 // LoadLua reads a Lua configuration file and evaluates it in a sandbox. The
-// only API available to the script is config{}, harness{}, and agent{}.
+// script defines global config, harnesses, agents, teams, and extensions.
 func LoadLua(path string) (*Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("config: path is required")
 	}
-	data, err := os.ReadFile(path)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: resolve %q: %w", path, err)
+	}
+	data, err := os.ReadFile(abs)
 	if err != nil {
 		return nil, fmt.Errorf("config: read %q: %w", path, err)
 	}
-	return evaluateLua(data, path)
+	return evaluateLua(data, path, filepath.Dir(abs))
 }
 
-func evaluateLua(data []byte, name string) (*Config, error) {
+func evaluateLua(data []byte, name, baseDir string) (*Config, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), luaLoadTimeout)
 	defer cancel()
 	state, err := corelua.New(ctx)
@@ -40,7 +45,7 @@ func evaluateLua(data []byte, name string) (*Config, error) {
 	}
 	defer state.Close()
 
-	builder := &luaBuilder{cfg: Default()}
+	builder := &luaBuilder{cfg: Default(), baseDir: baseDir}
 	builder.register(state.L)
 	if err := state.DoString(string(data)); err != nil {
 		return nil, fmt.Errorf("config: evaluate Lua %q: %w", name, err)
@@ -51,7 +56,8 @@ func evaluateLua(data []byte, name string) (*Config, error) {
 
 // luaBuilder receives only validated values from the script's Go callbacks.
 type luaBuilder struct {
-	cfg *Config
+	cfg     *Config
+	baseDir string
 }
 
 func (b *luaBuilder) register(L *glua.LState) {
@@ -84,10 +90,32 @@ func (b *luaBuilder) register(L *glua.LState) {
 		}
 		return luaResult(L, b.applyAgent(name, table))
 	}))
+	L.SetGlobal("extension", L.NewFunction(func(L *glua.LState) int {
+		name, err := nameArg(L, 1, "extension")
+		if err != nil {
+			return luaFail(L, err)
+		}
+		table, err := tableArg(L, 2, "extension "+name)
+		if err != nil {
+			return luaFail(L, err)
+		}
+		return luaResult(L, b.applyExtension(name, table))
+	}))
+	L.SetGlobal("team", L.NewFunction(func(L *glua.LState) int {
+		name, err := nameArg(L, 1, "team")
+		if err != nil {
+			return luaFail(L, err)
+		}
+		table, err := tableArg(L, 2, "team "+name)
+		if err != nil {
+			return luaFail(L, err)
+		}
+		return luaResult(L, b.applyTeam(name, table))
+	}))
 }
 
 func (b *luaBuilder) applyConfig(table *glua.LTable) error {
-	if err := checkFields(table, "data_dir", "database_path", "default_harness", "max_concurrent"); err != nil {
+	if err := checkFields(table, "data_dir", "database_path", "default_harness", "max_concurrent", "settings"); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	var err error
@@ -111,11 +139,16 @@ func (b *luaBuilder) applyConfig(table *glua.LTable) error {
 			return err
 		}
 	}
+	if hasField(table, "settings") {
+		if b.cfg.Settings, err = luaAnyMap(table, "settings"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 func (b *luaBuilder) applyHarness(name string, table *glua.LTable) error {
-	if err := checkFields(table, "type", "command", "args", "env", "dir", "options"); err != nil {
+	if err := checkFields(table, "type", "command", "args", "env", "dir", "options", "settings"); err != nil {
 		return fmt.Errorf("harness %q: %w", name, err)
 	}
 	if _, exists := b.cfg.Harnesses[name]; exists {
@@ -139,6 +172,9 @@ func (b *luaBuilder) applyHarness(name string, table *glua.LTable) error {
 		return err
 	}
 	if entry.Options, err = luaStringMap(table, "options"); err != nil {
+		return err
+	}
+	if entry.Settings, err = luaAnyMap(table, "settings"); err != nil {
 		return err
 	}
 	b.cfg.Harnesses[name] = entry
@@ -172,6 +208,63 @@ func (b *luaBuilder) applyAgent(name string, table *glua.LTable) error {
 		return err
 	}
 	b.cfg.Agents[name] = def
+	return nil
+}
+
+func (b *luaBuilder) applyExtension(name string, table *glua.LTable) error {
+	if err := checkFields(table, "path", "options"); err != nil {
+		return fmt.Errorf("extension %q: %w", name, err)
+	}
+	path, err := luaString(table, "path")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(path) == "" {
+		path = name
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(b.baseDir, path)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("extension %q: resolve path: %w", name, err)
+	}
+	options, err := luaAnyMap(table, "options")
+	if err != nil {
+		return err
+	}
+	b.cfg.Extensions = append(b.cfg.Extensions, ExtensionConfig{
+		Name:    name,
+		Path:    abs,
+		Options: options,
+	})
+	return nil
+}
+
+func (b *luaBuilder) applyTeam(name string, table *glua.LTable) error {
+	if err := checkFields(table, "id", "members", "instructions", "config"); err != nil {
+		return fmt.Errorf("team %q: %w", name, err)
+	}
+	if _, exists := b.cfg.Teams[name]; exists {
+		return fmt.Errorf("team %q defined twice", name)
+	}
+	team := TeamDefinition{Name: name, ID: core.ID(name)}
+	var err error
+	if id, err := luaString(table, "id"); err != nil {
+		return err
+	} else if id != "" {
+		team.ID = core.ID(id)
+	}
+	if team.Members, err = luaStringList(table, "members"); err != nil {
+		return err
+	}
+	if team.Instructions, err = luaString(table, "instructions"); err != nil {
+		return err
+	}
+	if team.Config, err = luaAnyMap(table, "config"); err != nil {
+		return err
+	}
+	b.cfg.Teams[name] = team
 	return nil
 }
 
@@ -292,6 +385,110 @@ func luaStringList(table *glua.LTable, field string) ([]string, error) {
 			return nil, fmt.Errorf("field %q contains a non-string value", field)
 		}
 		result = append(result, string(text))
+	}
+	return result, nil
+}
+
+func luaAnyMap(table *glua.LTable, field string) (map[string]any, error) {
+	value := table.RawGetString(field)
+	if value == glua.LNil {
+		return nil, nil
+	}
+	converted, err := luaToGo(value)
+	if err != nil {
+		return nil, fmt.Errorf("field %q: %w", field, err)
+	}
+	result, ok := converted.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("field %q must be a table with string keys", field)
+	}
+	return result, nil
+}
+
+func luaToGo(value glua.LValue) (any, error) {
+	if value == glua.LNil {
+		return nil, nil
+	}
+	switch item := value.(type) {
+	case glua.LBool:
+		return bool(item), nil
+	case glua.LString:
+		return string(item), nil
+	case glua.LNumber:
+		return float64(item), nil
+	case *glua.LTable:
+		return luaTableToGo(item)
+	default:
+		return nil, fmt.Errorf("unsupported Lua value %T", value)
+	}
+}
+
+func luaTableToGo(table *glua.LTable) (any, error) {
+	stringKeys := 0
+	numberKeys := 0
+	maxIndex := 0
+	invalidKey := false
+	table.ForEach(func(key, _ glua.LValue) {
+		if invalidKey {
+			return
+		}
+		switch k := key.(type) {
+		case glua.LString:
+			stringKeys++
+		case glua.LNumber:
+			n := float64(k)
+			if n < 1 || n != math.Trunc(n) || n > float64(math.MaxInt) {
+				invalidKey = true
+				return
+			}
+			numberKeys++
+			if int(n) > maxIndex {
+				maxIndex = int(n)
+			}
+		default:
+			invalidKey = true
+		}
+	})
+	if invalidKey {
+		return nil, errors.New("table contains an unsupported key")
+	}
+	if stringKeys > 0 && numberKeys > 0 {
+		return nil, errors.New("table mixes list and map keys")
+	}
+	if numberKeys > 0 {
+		if maxIndex != numberKeys {
+			return nil, errors.New("list table has a gap")
+		}
+		list := make([]any, maxIndex)
+		for i := 1; i <= maxIndex; i++ {
+			item, err := luaToGo(table.RawGetInt(i))
+			if err != nil {
+				return nil, err
+			}
+			list[i-1] = item
+		}
+		return list, nil
+	}
+	result := make(map[string]any, table.Len())
+	var convertErr error
+	table.ForEach(func(key, value glua.LValue) {
+		if convertErr != nil {
+			return
+		}
+		name, ok := key.(glua.LString)
+		if !ok {
+			convertErr = errors.New("table has a non-string key")
+			return
+		}
+		item, err := luaToGo(value)
+		if err != nil {
+			convertErr = err
+			return
+		}
+		result[string(name)] = item
+	})
+	if convertErr != nil {
+		return nil, convertErr
 	}
 	return result, nil
 }

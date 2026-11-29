@@ -5,6 +5,7 @@ package harness
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/Patient1012/openteam/internal/core"
@@ -37,12 +38,15 @@ type Capabilities struct {
 }
 
 // Spec is protocol-independent harness configuration supplied by the client.
+// Options is the legacy string map used by built-in adapters; Settings carries
+// structured values for Lua extensions.
 type Spec struct {
-	Command string
-	Args    []string
-	Env     []string
-	Dir     string
-	Options map[string]string
+	Command  string
+	Args     []string
+	Env      []string
+	Dir      string
+	Options  map[string]string
+	Settings map[string]any
 }
 
 // StartRequest carries the agent definition details needed to begin a run.
@@ -80,8 +84,27 @@ type SessionManager interface {
 	DeleteSession(ctx context.Context, ref SessionRef) error
 }
 
-// Factory constructs a harness from a spec without starting a process.
-type Factory func(spec Spec) (Harness, error)
+// Factory constructs a harness from a spec without starting a process. Go
+// adapters and Lua extensions both implement this interface.
+type Factory interface {
+	Create(spec Spec) (Harness, error)
+}
+
+type funcFactory struct {
+	create func(Spec) (Harness, error)
+}
+
+// FuncFactory adapts a Go function to Factory.
+func FuncFactory(create func(Spec) (Harness, error)) Factory {
+	if create == nil {
+		return nil
+	}
+	return &funcFactory{create: create}
+}
+
+func (f *funcFactory) Create(spec Spec) (Harness, error) {
+	return f.create(spec)
+}
 
 // Registry maps stable type names (e.g. "linejson") to factories.
 type Registry struct {
@@ -94,12 +117,24 @@ func NewRegistry() *Registry {
 	return &Registry{factories: make(map[string]Factory)}
 }
 
-// Register adds a factory. Names are case-sensitive; duplicates are errors.
-func (r *Registry) Register(name string, factory Factory) error {
+// Register adds a Go function or a Factory. Names are case-sensitive;
+// duplicates are errors.
+func (r *Registry) Register(name string, factory any) error {
 	if name == "" {
 		return errors.New("harness: factory name is required")
 	}
-	if factory == nil {
+	var resolved Factory
+	switch value := factory.(type) {
+	case Factory:
+		resolved = value
+	case func(Spec) (Harness, error):
+		resolved = FuncFactory(value)
+	case nil:
+		return errors.New("harness: factory is required")
+	default:
+		return fmt.Errorf("harness: unsupported factory type %T", factory)
+	}
+	if resolved == nil {
 		return errors.New("harness: factory is required")
 	}
 	r.mu.Lock()
@@ -107,7 +142,7 @@ func (r *Registry) Register(name string, factory Factory) error {
 	if _, exists := r.factories[name]; exists {
 		return ErrAlreadyRegistered
 	}
-	r.factories[name] = factory
+	r.factories[name] = resolved
 	return nil
 }
 
@@ -119,7 +154,7 @@ func (r *Registry) Create(name string, spec Spec) (Harness, error) {
 	if !ok {
 		return nil, ErrUnknown
 	}
-	return factory(spec)
+	return factory.Create(spec)
 }
 
 // Has reports whether a factory is registered.

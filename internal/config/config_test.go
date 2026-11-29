@@ -11,35 +11,6 @@ import (
 	"github.com/Patient1012/openteam/internal/core"
 )
 
-func TestLoadAndValidate(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "openteam.json")
-	content := `{
-  "default_harness": "mock",
-  "harnesses": {"mock": {"type": "linejson", "command": "mockharness"}},
-  "agents": {"assistant": {"instructions": "be helpful"}}
-}`
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("validate: %v", err)
-	}
-	def := cfg.Agents["assistant"]
-	if def.Name != "assistant" || def.Harness != "mock" || def.ID != "assistant" {
-		t.Fatalf("definition not normalised: %+v", def)
-	}
-	if cfg.Harnesses["mock"].Spec().Command != "mockharness" {
-		t.Fatal("harness spec not converted")
-	}
-	if cfg.DBPath() != ".openteam/openteam.db" {
-		t.Fatalf("unexpected default DB path %q", cfg.DBPath())
-	}
-}
-
 func TestLoadLuaConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "openteam.lua")
 	script := `
@@ -48,6 +19,7 @@ config {
     database_path = ".openteam/openteam.db",
     default_harness = "mock",
     max_concurrent = 2,
+    settings = {retries = 3, tags = {"a", "b"}},
 }
 harness("mock", {
     type = "linejson",
@@ -56,6 +28,7 @@ harness("mock", {
     env = {"KEY=value"},
     dir = "/tmp",
     options = {sessions = "false", tools = "true"},
+    settings = {mode = "fixture", limits = {tokens = 10}},
 })
 agent("assistant", {
     instructions = "be helpful",
@@ -76,6 +49,9 @@ agent("assistant", {
 	if cfg.MaxConcurrent != 2 || cfg.DBPath() != ".openteam/openteam.db" {
 		t.Fatalf("top-level config not applied: %+v", cfg)
 	}
+	if !reflect.DeepEqual(cfg.Settings["tags"], []any{"a", "b"}) {
+		t.Fatalf("global settings not applied: %+v", cfg.Settings)
+	}
 	h := cfg.Harnesses["mock"]
 	if h.Type != "linejson" || h.Command != "mockharness" || h.Dir != "/tmp" {
 		t.Fatalf("harness config not applied: %+v", h)
@@ -85,6 +61,9 @@ agent("assistant", {
 		h.Options["sessions"] != "false" {
 		t.Fatalf("harness lists/options not applied: %+v", h)
 	}
+	if h.Spec().Settings["mode"] != "fixture" {
+		t.Fatalf("harness settings not in spec: %+v", h.Spec())
+	}
 	def := cfg.Agents["assistant"]
 	if def.Name != "assistant" || def.ID != "assistant" || def.Harness != "mock" ||
 		def.Instructions != "be helpful" || def.Config["model"] != "test-model" ||
@@ -93,38 +72,48 @@ agent("assistant", {
 	}
 }
 
-func TestLoadLuaEquivalentToJSON(t *testing.T) {
+func TestLoadLuaExtensionsAndTeams(t *testing.T) {
 	dir := t.TempDir()
-	jsonPath := filepath.Join(dir, "openteam.json")
-	luaPath := filepath.Join(dir, "openteam.lua")
-	jsonConfig := `{
-  "data_dir": "data",
-  "default_harness": "mock",
-  "max_concurrent": 3,
-  "harnesses": {"mock": {"type": "linejson", "command": "mockharness", "options": {"sessions": "false"}}},
-  "agents": {"assistant": {"instructions": "hi", "capabilities": ["tools"], "config": {"model": "m"}}}
-}`
-	luaConfig := `
-config {data_dir = "data", default_harness = "mock", max_concurrent = 3}
-harness("mock", {type = "linejson", command = "mockharness", options = {sessions = "false"}})
-agent("assistant", {instructions = "hi", capabilities = {"tools"}, config = {model = "m"}})
+	path := filepath.Join(dir, "openteam.lua")
+	script := `
+config {default_harness = "mock"}
+harness("mock", {type = "mock"})
+agent("assistant", {instructions = "hi"})
+agent("reviewer", {instructions = "review"})
+extension("custom", {path = "extensions/custom", options = {verbose = true}})
+team("pair", {
+    id = "team_pair",
+    members = {"assistant", "reviewer"},
+    instructions = "work together",
+    config = {strategy = "round_robin"},
+})
 `
-	if err := os.WriteFile(jsonPath, []byte(jsonConfig), 0o600); err != nil {
-		t.Fatalf("write json: %v", err)
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatalf("write lua config: %v", err)
 	}
-	if err := os.WriteFile(luaPath, []byte(luaConfig), 0o600); err != nil {
-		t.Fatalf("write lua: %v", err)
-	}
-	fromJSON, err := config.Load(jsonPath)
+	cfg, err := config.Load(path)
 	if err != nil {
-		t.Fatalf("load json: %v", err)
+		t.Fatalf("load: %v", err)
 	}
-	fromLua, err := config.Load(luaPath)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if len(cfg.Extensions) != 1 {
+		t.Fatalf("unexpected extensions: %+v", cfg.Extensions)
+	}
+	wantPath, err := filepath.Abs(filepath.Join(dir, "extensions/custom"))
 	if err != nil {
-		t.Fatalf("load lua: %v", err)
+		t.Fatalf("abs path: %v", err)
 	}
-	if !reflect.DeepEqual(fromJSON, fromLua) {
-		t.Fatalf("Lua and JSON configs differ:\nJSON: %+v\nLua:  %+v", fromJSON, fromLua)
+	if cfg.Extensions[0].Name != "custom" || cfg.Extensions[0].Path != wantPath ||
+		cfg.Extensions[0].Options["verbose"] != true {
+		t.Fatalf("extension not resolved: %+v", cfg.Extensions[0])
+	}
+	team := cfg.Teams["pair"]
+	if team.ID != core.ID("team_pair") || team.Name != "pair" ||
+		!reflect.DeepEqual(team.Members, []string{"assistant", "reviewer"}) ||
+		team.Config["strategy"] != "round_robin" {
+		t.Fatalf("team not applied: %+v", team)
 	}
 }
 
@@ -176,19 +165,22 @@ func TestLoadLuaRejectsInvalidScripts(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "openteam.json")
+	if err := os.WriteFile(path, []byte(`{"default_harness":"mock"}`), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := config.Load(path); err == nil || !strings.Contains(err.Error(), "not a Lua configuration file") {
+		t.Fatalf("expected Lua-only error, got %v", err)
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	if _, err := config.Load(""); err == nil {
 		t.Fatal("empty path should fail")
 	}
-	if _, err := config.Load(filepath.Join(t.TempDir(), "missing.json")); err == nil {
+	if _, err := config.Load(filepath.Join(t.TempDir(), "missing.lua")); err == nil {
 		t.Fatal("missing file should fail")
-	}
-	path := filepath.Join(t.TempDir(), "bad.json")
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	if _, err := config.Load(path); err == nil {
-		t.Fatal("invalid JSON should fail")
 	}
 
 	cfg := config.Default()
@@ -196,5 +188,19 @@ func TestInvalidConfig(t *testing.T) {
 	cfg.Harnesses["mock"] = config.HarnessConfig{Type: "linejson"}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("unknown harness reference should fail")
+	}
+
+	cfg = config.Default()
+	cfg.Extensions = []config.ExtensionConfig{{Name: "custom"}}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("extension without path should fail")
+	}
+
+	cfg = config.Default()
+	cfg.Harnesses["mock"] = config.HarnessConfig{Type: "mock"}
+	cfg.Agents["assistant"] = core.AgentDefinition{Name: "assistant", Harness: "mock"}
+	cfg.Teams["pair"] = config.TeamDefinition{Name: "pair", Members: []string{"missing"}}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("team with unknown member should fail")
 	}
 }

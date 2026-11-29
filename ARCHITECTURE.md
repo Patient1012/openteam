@@ -12,22 +12,25 @@ diverges, update this file and record the reason in `DECISIONS.md`.
                           ▼
                     app / public API
                           │
-        ┌─────────────────┼──────────────────┐
-        ▼                 ▼                  ▼
-    coordinator        config             event bus
-        │                 │                  ▲
-   ┌────┴────┐            │                  │
-   ▼         ▼            ▼                  │
- store    harness registry / adapters────────┘
-   │              │
-   ▼              ▼
- SQLite     process runner → local agent subprocesses
-                         (future: remote runner)
+      ┌───────────────────┼────────────────────┐
+      ▼                   ▼                    ▼
+  coordinator        Lua config VM        event bus
+      │                   │                    ▲
+ ┌────┴────┐              │                    │
+ ▼         ▼              ▼                    │
+store   harness registry  extension manager ───┘
+ │         │                    │
+ │         ▼                    ▼
+ │   Go built-ins + Lua proxy  Lua extension VMs
+ │         │                    │
+ ▼         ▼                    ▼
+SQLite  process runner ── local agent subprocesses
+         (future: remote runner)
 ```
 
-Clients call the core through `app.App` (and later a stable API layer). They
-subscribe to `event.Bus` for observations. No client package is imported by the
-core.
+Go is the runtime; Lua is the configuration and extension language. Clients
+call the core through `app.App` (and later a stable API layer) and subscribe to
+`event.Bus` for observations. No client package is imported by the core.
 
 ## Component boundaries
 
@@ -81,11 +84,13 @@ type Harness interface {
 - `SessionManager` is a separate optional interface; callers type-assert instead
   of depending on methods that may not exist.
 
-`Registry` maps names to factories. A factory receives a harness spec (command,
-args, env, options) and returns a `Harness`; protocol handling stays inside the
-returned adapter. Harness management is separate from model-provider
-management: a harness that owns its models simply reports that capability, and
-provider configuration is not part of the harness interface in Phase 1.
+`Registry` maps names to `harness.Factory` implementations. A factory receives
+a harness spec (command, args, env, options, structured settings) and returns a
+`Harness`; protocol handling stays inside the returned adapter. Go built-ins
+and Lua extensions use the same factory interface. Harness management is
+separate from model-provider management: a harness that owns its models simply
+reports that capability, and provider configuration is not part of the harness
+interface.
 
 ### `internal/harness/mock`, `internal/harness/mockhost`, `cmd/mockharness`
 
@@ -147,35 +152,57 @@ table exists but config is the definition source in Phase 1), and avoids dumping
 full transcripts into the database. The rest of the core imports the interface,
 not `database/sql` or a driver.
 
-### `internal/config`
+### `internal/config` and `internal/lua`
 
-File-based configuration with defaults. JSON is the Phase 1 format so the
-vertical slice has no parser dependency; Lua is added as an additional source
-in Phase 3 (see below). Config describes harness specs and agent definitions;
-the definition map key is the agent name and default ID, and a missing harness
-falls back to `default_harness`. JSON loading is unchanged.
+Lua is the only configuration language. `config.Load` requires a `.lua` path,
+reads it in a short-lived sandbox, and builds `config.Config`. The script can
+declare global settings, harness configs, agent definitions, teams, and the
+extensions to load. Harness `options` remain a string map for built-in Go
+adapters; `settings` carries structured Lua values for extension harnesses.
+The definition map key is the agent name and default ID, and a missing harness
+falls back to `default_harness`.
 
-#### Phase 3 Lua layer
+`internal/lua` owns the embedded interpreter baseline: only `base`, `string`,
+`table`, and `math` are opened; `print` is a no-op; `os`, `io`, `package`,
+`debug`, `require`, `module`, `load*`, and `dofile` are denied with explicit
+errors. Config evaluation is bounded by a two-second context and writes through
+validated Go callbacks (`config`, `harness`, `agent`, `extension`, `team`).
+Unknown fields and wrong types fail at load time.
 
-To keep Lua out of the core runtime machinery, Phase 3 added two narrow pieces:
+Extension VMs reuse that sandbox baseline but add the documented `opent.*`
+API; they are long-lived and owned by `extension.Manager`, not by config
+loading. See D029–D033 for the decisions that supersede the earlier config-only
+model.
 
-- `internal/lua` owns the embedded interpreter. It opens only safe standard
-  libraries (`base`, `string`, `table`, `math`), replaces `print` with a no-op,
-  and installs explicit denial stubs for `os`, `io`, `package`, `debug`,
-  `require`, `module`, `load*`, `dofile`, `collectgarbage`, and `newproxy`. Each
-  created state is bound to a `context.Context` so a script cannot run forever.
-- `internal/config` owns the Lua DSL. Go callbacks named `config`, `harness`,
-  and `agent` are the only way a script can describe configuration. They accept
-  plain Lua tables, validate an allow-list of field names and types, and write
-  into a Go `Config` builder. Scripts never receive Go values, file handles, or
-  a generic `eval` function. Missing top-level fields preserve JSON-equivalent
-  defaults.
-- `config.Load` dispatches on file extension: `.lua` uses the DSL loader; every
-  other path remains JSON. Both paths share one normalization step so agent
-  names, IDs, and default harnesses behave identically.
+### `internal/extension`
 
-Workflows, extension plugins, and agent-authored Lua are explicitly out of
-scope; only trusted configuration files are executed, inside the sandbox.
+An extension is a directory with `manifest.lua` and an entry script (default
+`init.lua`). The manifest declares a name, version, dependencies, and explicit
+permissions for modules, commands, paths, and event patterns. The loader:
+
+1. evaluates `manifest.lua` with only the `extension{}` callback available;
+2. validates permissions and sorts extensions by `requires` dependencies;
+3. creates one long-lived sandboxed VM per extension;
+4. executes the entry script so it can call `opent.register.*`;
+5. exposes the resulting harness/tool/workflow registrations to the app.
+
+Every extension VM has a single dispatcher goroutine. Go calls into Lua, module
+loads, event handlers, and subprocess output callbacks are serialized through
+that goroutine so `gopher-lua` state is never shared across threads.
+`opent.require` loads only declared modules from confined extension paths;
+`opent.fs.read` and `opent.process.spawn` obey the same manifest permissions.
+No arbitrary shell, network, raw filesystem write, Go reflection, or dynamic
+code loading is available.
+
+### `internal/harness/lua`
+
+`lua.Factory` adapts a Lua-registered factory to `harness.Factory`. The factory
+calls the Lua function with a spec table and expects a harness table with
+`name()`, `capabilities()`, `start(req)`, `send(ref, msg)`, `stop(ref)`, and
+`close()`. Events flow in the other direction through `opent.event.publish`,
+which Go validates and forwards as typed core events with task-scoped IDs.
+`Capability` booleans are reported by Lua and validated in Go; unsupported
+optional interfaces such as `SessionManager` are never faked.
 
 ### `internal/coordinator` and `internal/app`
 
@@ -188,9 +215,13 @@ or error, and is drained before cancellation so stop events are not lost.
 one process/session. Phase 2 adds the event-driven task pump and delegation; the
 interface will grow rather than be replaced.
 
-`app.App` is the composition root: it builds the bus, registry, store, and
-coordinator from config. `cmd/openteam` is a thin client that calls `App` and
-prints plain text. There is no TUI package in the core.
+`app.App` is the composition root: it builds the bus, registry, store,
+extension manager, and coordinator from the Lua config. Built-in Go factories
+are registered first; extensions are loaded next; their Lua harness factories
+are registered into the same registry before the coordinator is built. `Close`
+stops coordination, then extension VMs, then the bus and store. `cmd/openteam`
+is a thin client that calls `App` and prints plain text. There is no TUI package
+in the core.
 
 #### Phase 2 async additions
 
@@ -248,6 +279,23 @@ Pi RPC commands address one implicit session, the harness `SessionRef` carries
 the `sessionId` from `get_state`; `Sessions` remains false because there is no
 `SessionManager`. Shutdown sends `abort` before stopping the process.
 
+#### Phase 5 Lua extensions
+
+Phase 5 changes the role of Lua from config DSL to extension language. Go keeps
+the harness interface, coordinator, event bus, and process boundary; Lua owns
+global config, harness config, agent/team definitions, extension registration,
+adapter behavior, tools, and workflows. Built-in Go harnesses (`linejson`,
+`mock`, `opencode`, `pi`) remain native implementations and are registered in
+the same registry as Lua harness factories. A Lua harness is not a wrapper
+around a subprocess output parser: it receives the same spec, start request,
+messages, and session references as a Go adapter and publishes the same typed
+events.
+
+The `opent.*` API is versioned and capability-based. Extension code can report
+capabilities, publish/subscribe to events, register tools/workflows, read
+declared files, load declared modules, and spawn allow-listed commands with
+line-oriented callbacks. It cannot reach the host unrestricted.
+
 ## Concurrency and lifecycle
 
 - Each task (sync or async) owns one harness session, one event pump, and one
@@ -259,13 +307,17 @@ the `sessionId` from `get_state`; `Sessions` remains false because there is no
 - All long-running operations accept `context.Context`; failure/cancellation
   persistence uses a short background context so the original cancellation
   cannot discard the failure record. Shutdown stops acceptance, cancels work,
-  drains workers, then the app closes the bus and store.
+  drains workers, closes harnesses and extension VMs, then closes the bus and
+  store.
+- Each extension VM is owned by one dispatcher goroutine. Lua callbacks must
+  return promptly; blocking work belongs in `opent.process`, whose stdout is
+  delivered back through the same dispatcher.
 - Errors are returned with `errors.Is`-compatible sentinel values where callers
   need to branch (not found, already registered, unsupported capability).
 
 ## Data flow for the first slice
 
-1. config → registry factory → linejson adapter → process runner → mock host.
+1. Lua config → registry factory → linejson adapter → process runner → mock host.
 2. coordinator → `Start`, `Send` → mock host → adapter events → bus → coordinator.
 3. coordinator → store (instance/task/session updates) → SQLite.
 4. clients receive the same events from the bus; the CLI prints task state and

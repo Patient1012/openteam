@@ -1,0 +1,378 @@
+// Package lua implements the universal harness contract with a Lua extension.
+// The Go adapter owns lifecycle, events, and concurrency; Lua owns behavior.
+package lua
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Patient1012/openteam/internal/core"
+	"github.com/Patient1012/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/extension"
+	"github.com/Patient1012/openteam/internal/harness"
+	"github.com/Patient1012/openteam/internal/message"
+	glua "github.com/yuin/gopher-lua"
+)
+
+// Factory creates harness instances from a Lua-registered factory function.
+type Factory struct {
+	registration extension.HarnessRegistration
+}
+
+// NewFactory adapts a Lua registration to the universal harness factory.
+func NewFactory(registration extension.HarnessRegistration) *Factory {
+	return &Factory{registration: registration}
+}
+
+// Create constructs one Lua harness instance from a config spec.
+func (f *Factory) Create(spec harness.Spec) (harness.Harness, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	vm := f.registration.VM
+	L := vm.L
+	values, err := vm.Call(ctx, f.registration.Factory, specToLua(L, spec))
+	if err != nil {
+		return nil, err
+	}
+	if len(values) == 0 {
+		return nil, fmt.Errorf("harness %q: factory returned no instance", f.registration.Name)
+	}
+	instance, ok := values[0].(*glua.LTable)
+	if !ok {
+		return nil, fmt.Errorf("harness %q: factory must return a table", f.registration.Name)
+	}
+	name := f.registration.Name
+	if value, err := callOptional(ctx, vm, instance, "name"); err != nil {
+		return nil, err
+	} else if len(value) > 0 {
+		if text, ok := value[0].(glua.LString); ok && strings.TrimSpace(string(text)) != "" {
+			name = string(text)
+		}
+	}
+	caps := harness.Capabilities{}
+	if value, err := callOptional(ctx, vm, instance, "capabilities"); err != nil {
+		return nil, err
+	} else if len(value) > 0 {
+		table, ok := value[0].(*glua.LTable)
+		if !ok {
+			return nil, fmt.Errorf("harness %q: capabilities must return a table", name)
+		}
+		caps, err = parseCapabilities(table)
+		if err != nil {
+			return nil, fmt.Errorf("harness %q: %w", name, err)
+		}
+	}
+	return &Adapter{
+		vm:       vm,
+		instance: instance,
+		name:     name,
+		caps:     caps,
+		events:   make(chan event.Event, 64),
+		done:     make(chan struct{}),
+	}, nil
+}
+
+// Adapter implements harness.Harness by calling a Lua table.
+type Adapter struct {
+	vm       *extension.VM
+	instance *glua.LTable
+	name     string
+	caps     harness.Capabilities
+
+	mu          sync.Mutex
+	closed      bool
+	sub         *event.Subscription
+	forwardDone chan struct{}
+	done        chan struct{}
+	doneOnce    sync.Once
+	events      chan event.Event
+}
+
+// Name returns the Lua-reported or registered harness name.
+func (a *Adapter) Name() string {
+	return a.name
+}
+
+// Capabilities returns the Lua-reported capabilities.
+func (a *Adapter) Capabilities() harness.Capabilities {
+	return a.caps
+}
+
+// Start invokes start(req) and begins forwarding this task's events.
+func (a *Adapter) Start(ctx context.Context, req harness.StartRequest) (harness.SessionRef, error) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return harness.SessionRef{}, harness.ErrClosed
+	}
+	if a.vm.Bus() == nil {
+		a.mu.Unlock()
+		return harness.SessionRef{}, errors.New("lua harness: event bus is unavailable")
+	}
+	sub := a.vm.Bus().Subscribe(64)
+	a.sub = sub
+	a.forwardDone = make(chan struct{})
+	a.mu.Unlock()
+	go a.forward(sub, req.TaskID)
+
+	values, err := a.callRequired(ctx, "start", startRequestToLua(a.vm.L, req))
+	if err != nil {
+		sub.Cancel()
+		return harness.SessionRef{}, err
+	}
+	return parseSessionRef(values)
+}
+
+// Send invokes send(session, message).
+func (a *Adapter) Send(ctx context.Context, session harness.SessionRef, msg message.Message) error {
+	_, err := a.callRequired(ctx, "send", sessionToLua(a.vm.L, session), messageToLua(a.vm.L, msg))
+	return err
+}
+
+// Stop invokes stop(session).
+func (a *Adapter) Stop(ctx context.Context, session harness.SessionRef) error {
+	_, err := a.callRequired(ctx, "stop", sessionToLua(a.vm.L, session))
+	return err
+}
+
+// Events returns the adapter-owned event channel.
+func (a *Adapter) Events(context.Context) (<-chan event.Event, error) {
+	return a.events, nil
+}
+
+// Close invokes close() and releases event forwarding resources.
+func (a *Adapter) Close() error {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil
+	}
+	a.closed = true
+	sub := a.sub
+	forwardDone := a.forwardDone
+	a.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, callErr := callOptional(ctx, a.vm, a.instance, "close")
+
+	if sub != nil {
+		sub.Cancel()
+	}
+	a.doneOnce.Do(func() { close(a.done) })
+	if forwardDone != nil {
+		select {
+		case <-forwardDone:
+		case <-time.After(time.Second):
+		}
+	}
+	close(a.events)
+	return callErr
+}
+
+func (a *Adapter) forward(sub *event.Subscription, taskID core.ID) {
+	defer func() {
+		a.mu.Lock()
+		done := a.forwardDone
+		a.mu.Unlock()
+		if done != nil {
+			close(done)
+		}
+	}()
+	for {
+		select {
+		case e := <-sub.C():
+			if e.TaskID != taskID {
+				continue
+			}
+			select {
+			case a.events <- e:
+			case <-a.done:
+				return
+			}
+		case <-sub.Done():
+			return
+		case <-a.done:
+			sub.Cancel()
+			return
+		}
+	}
+}
+
+func (a *Adapter) callRequired(ctx context.Context, method string, args ...glua.LValue) ([]glua.LValue, error) {
+	a.mu.Lock()
+	closed := a.closed
+	a.mu.Unlock()
+	if closed {
+		return nil, harness.ErrClosed
+	}
+	fn := a.instance.RawGetString(method)
+	if fn == glua.LNil {
+		return nil, fmt.Errorf("lua harness %q: missing %s()", a.name, method)
+	}
+	return a.vm.Call(ctx, fn, args...)
+}
+
+func callOptional(ctx context.Context, vm *extension.VM, instance *glua.LTable, method string) ([]glua.LValue, error) {
+	fn := instance.RawGetString(method)
+	if fn == glua.LNil {
+		return nil, nil
+	}
+	return vm.Call(ctx, fn)
+}
+
+func parseCapabilities(table *glua.LTable) (harness.Capabilities, error) {
+	allowed := map[string]*bool{
+		"sessions":       nil,
+		"tools":          nil,
+		"interrupt":      nil,
+		"managed_models": nil,
+	}
+	var unknown []string
+	table.ForEach(func(key, _ glua.LValue) {
+		name, ok := key.(glua.LString)
+		if !ok {
+			unknown = append(unknown, "<non-string key>")
+			return
+		}
+		if _, ok := allowed[string(name)]; !ok {
+			unknown = append(unknown, string(name))
+		}
+	})
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return harness.Capabilities{}, fmt.Errorf("unknown capability: %s", strings.Join(unknown, ", "))
+	}
+	parse := func(name string) (bool, error) {
+		value := table.RawGetString(name)
+		if value == glua.LNil {
+			return false, nil
+		}
+		flag, ok := value.(glua.LBool)
+		if !ok {
+			return false, fmt.Errorf("capability %q must be a boolean", name)
+		}
+		return bool(flag), nil
+	}
+	caps := harness.Capabilities{}
+	var err error
+	if caps.Sessions, err = parse("sessions"); err != nil {
+		return caps, err
+	}
+	if caps.Tools, err = parse("tools"); err != nil {
+		return caps, err
+	}
+	if caps.Interrupt, err = parse("interrupt"); err != nil {
+		return caps, err
+	}
+	if caps.ManagedModels, err = parse("managed_models"); err != nil {
+		return caps, err
+	}
+	return caps, nil
+}
+
+func parseSessionRef(values []glua.LValue) (harness.SessionRef, error) {
+	if len(values) == 0 || values[0] == glua.LNil {
+		return harness.SessionRef{}, errors.New("lua harness: start() returned no session")
+	}
+	if text, ok := values[0].(glua.LString); ok {
+		return harness.SessionRef{ID: string(text)}, nil
+	}
+	table, ok := values[0].(*glua.LTable)
+	if !ok {
+		return harness.SessionRef{}, errors.New("lua harness: start() must return a session id or table")
+	}
+	id, ok := table.RawGetString("id").(glua.LString)
+	if !ok {
+		return harness.SessionRef{}, errors.New("lua harness: session table requires an id string")
+	}
+	return harness.SessionRef{ID: string(id)}, nil
+}
+
+func specToLua(L *glua.LState, spec harness.Spec) *glua.LTable {
+	table := L.NewTable()
+	table.RawSetString("command", glua.LString(spec.Command))
+	table.RawSetString("args", stringTable(L, spec.Args))
+	table.RawSetString("env", stringTable(L, spec.Env))
+	table.RawSetString("dir", glua.LString(spec.Dir))
+	options := L.NewTable()
+	for key, value := range spec.Options {
+		options.RawSetString(key, glua.LString(value))
+	}
+	table.RawSetString("options", options)
+	settings := L.NewTable()
+	for key, value := range spec.Settings {
+		settings.RawSetString(key, valueToLua(L, value))
+	}
+	table.RawSetString("settings", settings)
+	return table
+}
+
+func startRequestToLua(L *glua.LState, req harness.StartRequest) *glua.LTable {
+	table := L.NewTable()
+	table.RawSetString("agent_id", glua.LString(req.AgentID.String()))
+	table.RawSetString("session_id", glua.LString(req.SessionID.String()))
+	table.RawSetString("task_id", glua.LString(req.TaskID.String()))
+	table.RawSetString("instructions", glua.LString(req.Instructions))
+	config := L.NewTable()
+	for key, value := range req.Config {
+		config.RawSetString(key, glua.LString(value))
+	}
+	table.RawSetString("config", config)
+	return table
+}
+
+func sessionToLua(L *glua.LState, session harness.SessionRef) *glua.LTable {
+	table := L.NewTable()
+	table.RawSetString("id", glua.LString(session.ID))
+	return table
+}
+
+func messageToLua(L *glua.LState, msg message.Message) *glua.LTable {
+	table := L.NewTable()
+	table.RawSetString("id", glua.LString(msg.ID.String()))
+	table.RawSetString("role", glua.LString(string(msg.Role)))
+	table.RawSetString("text", glua.LString(msg.Text))
+	table.RawSetString("created_at", glua.LString(msg.CreatedAt.UTC().Format(time.RFC3339Nano)))
+	return table
+}
+
+func stringTable(L *glua.LState, values []string) *glua.LTable {
+	table := L.NewTable()
+	for i, value := range values {
+		table.RawSetInt(i+1, glua.LString(value))
+	}
+	return table
+}
+
+func valueToLua(L *glua.LState, value any) glua.LValue {
+	switch item := value.(type) {
+	case nil:
+		return glua.LNil
+	case string:
+		return glua.LString(item)
+	case bool:
+		return glua.LBool(item)
+	case float64:
+		return glua.LNumber(item)
+	case []any:
+		table := L.NewTable()
+		for i, element := range item {
+			table.RawSetInt(i+1, valueToLua(L, element))
+		}
+		return table
+	case map[string]any:
+		table := L.NewTable()
+		for key, element := range item {
+			table.RawSetString(key, valueToLua(L, element))
+		}
+		return table
+	default:
+		return glua.LNil
+	}
+}

@@ -5,15 +5,17 @@ agents. This repository contains the **Go core only**: process management, a
 universal harness interface, events, tasks, configuration, and persistence.
 The TUI is a client of this core and is intentionally not part of it.
 
-Status: **Phase 4 real adapters implemented**. The core starts a harness as a
-headless subprocess, sends it a message, receives typed events, records the
-task result in SQLite, and shuts the process down cleanly. Clients can submit
-tasks asynchronously, run a bounded worker pool, delegate child tasks, recover
-pending tasks after a restart, and shut down deterministically. Configuration
-can be written in JSON or in a sandboxed Lua DSL, which selects a harness like
-a plugin. Real OpenCode (ACP v1) and Pi (RPC JSONL) adapters are verified against
-mock hosts; live provider smoke tests are still pending. No TUI or extension
-system is included yet.
+Status: **Phase 5 Lua extensions implemented**. Go is the runtime; Lua is the
+configuration and extension language. The core starts a harness as a headless
+subprocess, sends it a message, receives typed events, records the task result
+in SQLite, and shuts the process down cleanly. Clients can submit tasks
+asynchronously, run a bounded worker pool, delegate child tasks, recover
+pending tasks after a restart, and shut down deterministically. Lua scripts
+define global config, harnesses, agents, teams, extensions, tools, and
+workflows. Built-in Go harnesses and Lua-defined harnesses use the same
+universal interface. Real OpenCode (ACP v1) and Pi (RPC JSONL) adapters are
+verified against mock hosts; live provider smoke tests are still pending. No
+TUI is included.
 
 Repository: https://github.com/Patient1012/openteam
 
@@ -41,8 +43,10 @@ internal/harness/pi/       Pi RPC JSONL client adapter
 internal/harness/pihost/   shared mock Pi RPC agent implementation
 internal/process/          local os/exec subprocess lifecycle
 internal/store/            persistence interface + SQLite implementation
-internal/config/           declarative JSON configuration and Lua DSL
-internal/lua/              embedded Lua runtime with an allow-listed sandbox
+internal/harness/lua/      Go proxy for Lua-defined harness adapters
+internal/config/           Lua-only configuration loader
+internal/lua/              embedded Lua sandbox shared by config and extensions
+internal/extension/        extension loader, manager, and opent.* API
 internal/coordinator/      task execution and result recording
 internal/app/              composition root used by clients
 ```
@@ -57,8 +61,8 @@ internal/app/              composition root used by clients
 ```sh
 go build -o bin/mockharness ./cmd/mockharness
 go build -o bin/openteam ./cmd/openteam
-cp config.example.json openteam.json
-./bin/openteam run -config openteam.json -agent assistant -message hello
+cp config.example.lua openteam.lua
+./bin/openteam run -config openteam.lua -agent assistant -message hello
 ```
 
 Expected output:
@@ -68,8 +72,8 @@ task <id>: completed
 echo: hello
 ```
 
-Agent definitions come from JSON or Lua config; instances, sessions, tasks
-(including parent/child links), and results are persisted in SQLite.
+Agent definitions come from Lua config; instances, sessions, tasks (including
+parent/child links), and results are persisted in SQLite.
 
 ### Async API (Go clients)
 
@@ -87,45 +91,23 @@ _ = coreAPI.Shutdown(ctx)             // cancels in-flight work and waits
 
 ## Configuration
 
-JSON is selected for every path except `.lua` files:
-
-```json
-{
-  "database_path": ".openteam/openteam.db",
-  "default_harness": "mock",
-  "max_concurrent": 2,
-  "harnesses": {
-    "mock": {
-      "type": "linejson",
-      "command": "./bin/mockharness"
-    }
-  },
-  "agents": {
-    "assistant": {
-      "harness": "mock",
-      "instructions": "You are a helpful assistant."
-    }
-  }
-}
-```
-
-`harnesses` entries are named configurations used by agents. `type` selects a
-registered adapter (`linejson`, `mock`, `opencode`, or `pi`). Capability hints can be supplied in
-`options`, for example `"sessions": "false"`. `max_concurrent` is the async
-worker limit.
-
-### Lua configuration
-
-A `.lua` file uses the same fields through three Go callbacks. See
+Lua is the only configuration language. `config.Load` rejects other file
+extensions; the CLI defaults to `openteam.lua`. See
 [config.example.lua](config.example.lua) for a complete file:
 
 ```lua
-config {data_dir = ".openteam", default_harness = "mock", max_concurrent = 2}
+config {
+    data_dir = ".openteam",
+    default_harness = "mock",
+    max_concurrent = 2,
+    settings = {retries = 3},
+}
 
 harness("mock", {
     type = "linejson",
     command = "./bin/mockharness",
     options = {sessions = "false"},
+    settings = {timeout_ms = 5000},
 })
 
 agent("assistant", {
@@ -134,17 +116,98 @@ agent("assistant", {
 })
 ```
 
-The Lua state opens only safe `base`, `string`, `table`, and `math` libraries.
-`os`, `io`, `package`, `debug`, `require`, `load*`, and `dofile` raise explicit
-sandbox errors, `print` is a no-op, and each load is bounded by a two-second
-context. Unknown fields or wrong types fail at load time rather than being
-silently ignored. Lua here is for trusted configuration data only; agent-authored
-scripts, workflows, and extensions are future phases.
+`harnesses` entries are named configurations used by agents. `type` selects a
+registered Go factory (`linejson`, `mock`, `opencode`, `pi`) or a harness
+registered by a Lua extension. `options` is the string map used by built-in Go
+adapters; `settings` carries structured values to Lua harnesses.
+`max_concurrent` is the async worker limit.
+
+Config scripts run in a short-lived sandbox: only `base`, `string`, `table`,
+and `math` are opened; `os`, `io`, `package`, `debug`, `require`, `load*`, and
+`dofile` raise explicit errors; `print` is a no-op; and evaluation is bounded by
+a two-second context. Unknown fields and wrong types fail at load time.
+
+Lua can also define teams and declare extensions:
+
+```lua
+agent("reviewer", {instructions = "Review the work."})
+team("pair", {members = {"assistant", "reviewer"}})
+extension("echo", {path = "extensions/echo", options = {verbose = true}})
+```
+
+Extension paths may be absolute or relative to the config file.
+
+## Lua extensions
+
+An extension is a directory with `manifest.lua` and `init.lua`. The manifest is
+Lua data; the entry script uses the documented, versioned `opent.*` API to
+register harnesses, tools, and workflows. See
+[extension.example.lua](extension.example.lua) and
+[extensions/example](extensions/example) for a complete example.
+
+```lua
+-- manifest.lua
+extension {
+    name = "example",
+    version = "1.0.0",
+    permissions = {
+        modules = {"helper"},
+        events = {"message.*"},
+        commands = {"echo-helper"},
+    },
+}
+```
+
+```lua
+-- init.lua
+local helper = opent.require("helper")
+opent.register.harness("example", function(spec)
+    local state
+    return {
+        name = function() return "example" end,
+        capabilities = function() return {tools = true} end,
+        start = function(req) state = req; return {id = "example-session"} end,
+        send = function(ref, msg)
+            opent.event.publish({
+                type = "message.completed",
+                task_id = state.task_id,
+                agent_id = state.agent_id,
+                session_id = state.session_id,
+                payload = {message_id = msg.id, text = helper.prefix() .. msg.text},
+            })
+        end,
+        stop = function(ref) end,
+        close = function() end,
+    }
+end)
+```
+
+The harness table implements the same lifecycle contract as a Go adapter:
+`name`, `capabilities`, `start`, `send`, `stop`, and `close`. Completion and
+other observations are published as typed events through
+`opent.event.publish`. Go validates those events and stamps task identity; a
+Lua harness cannot forge events for another task.
+
+Extensions are deny-by-default. Raw `os`, `io`, `package`, `debug`, `require`,
+and dynamic loading remain forbidden. The allowed API includes:
+
+| API | Purpose |
+| --- | --- |
+| `opent.register.harness/tool/workflow` | Register extension behavior with the Go core. |
+| `opent.require(name)` | Load a declared Lua module from the extension directory. |
+| `opent.event.publish(table)` / `subscribe(pattern, fn)` | Produce and observe typed events. |
+| `opent.process.spawn(opts)` | Spawn an allow-listed command with line-oriented stdout callbacks. |
+| `opent.fs.read(path)` | Read a declared file; symlinks and escaping paths are rejected. |
+| `opent.json`, `opent.log`, `opent.time`, `opent.uuid` | Encoding, logging, and small utilities. |
+
+Each extension owns one long-lived VM with a single dispatcher goroutine.
+`App.Close` stops harnesses first, then closes extension VMs, the bus, and the
+database. Hot reload and network access are not implemented.
 
 ### OpenCode (ACP)
 
-A harness type is selected like a plugin in Lua or JSON; no core code changes
-are needed per harness. See [config.example.opencode.lua](config.example.opencode.lua)
+A built-in harness type is selected like a plugin in Lua; no per-agent core code
+changes are needed. See [config.example.opencode.lua](config.example.opencode.lua)
 for a complete OpenCode entry:
 
 ```lua
@@ -226,8 +289,8 @@ go vet ./...
 ```
 
 The end-to-end tests use the test-binary helper-process pattern. `internal/app`
-verifies the linejson mock, the OpenCode ACP adapter, and the Pi RPC adapter
-through the full app: typed events, persisted `"echo: hello"` results, the
+verifies the linejson mock, the OpenCode ACP adapter, the Pi RPC adapter, and a
+Lua-defined harness through the full app: typed events, persisted results, the
 stopped instance, and clean shutdown. Protocol fixtures come from
 `internal/harness/acphost` and `internal/harness/pihost`, shared with
 `cmd/mockacp` and `cmd/mockpirpc`; no live provider credentials are needed for
@@ -237,6 +300,7 @@ tests.
 
 1. Phase 1 — foundation and vertical slice (complete).
 2. Phase 2 — async task pump, delegation, cancellation (complete).
-3. Phase 3 — Lua configuration and sandbox (complete).
+3. Phase 3 — Lua configuration and sandbox (complete; superseded by Phase 5's extension model).
 4. Phase 4 — OpenCode ACP and Pi RPC adapters (implemented; live smoke tests pending).
-5. Phase 5 — remote execution and out-of-process extensions.
+5. Phase 5 — Lua as the configuration and extension language (complete).
+6. Future — remote execution and out-of-process extension protocols.

@@ -417,6 +417,91 @@ agent("assistant", {instructions = "You are a helpful test agent."})
 	}
 }
 
+// TestLuaHarnessEndToEnd proves a harness implemented entirely in Lua satisfies
+// the universal Go harness interface and completes a task through the app.
+func TestLuaHarnessEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	extDir := filepath.Join(dir, "extensions", "echo")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatalf("mkdir extension: %v", err)
+	}
+	files := map[string]string{
+		"manifest.lua": `
+extension {
+    name = "echo",
+    version = "1.0.0",
+    permissions = {events = {"message.*"}},
+}
+`,
+		"init.lua": `
+opent.register.harness("echo", function(spec)
+    local state
+    return {
+        name = function() return "lua-echo" end,
+        capabilities = function() return {tools = true} end,
+        start = function(req)
+            state = req
+            return {id = "lua-session"}
+        end,
+        send = function(ref, msg)
+            opent.event.publish({
+                type = "message.completed",
+                task_id = state.task_id,
+                agent_id = state.agent_id,
+                session_id = state.session_id,
+                payload = {message_id = msg.id, text = "lua: " .. msg.text},
+            })
+        end,
+        stop = function(ref) end,
+        close = function() end,
+    }
+end)
+`,
+	}
+	for name, source := range files {
+		if err := os.WriteFile(filepath.Join(extDir, name), []byte(source), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	configPath := filepath.Join(dir, "openteam.lua")
+	script := fmt.Sprintf(`
+config {database_path = %q, default_harness = "echo"}
+extension("echo", {path = %q})
+harness("echo", {type = "echo"})
+agent("assistant", {instructions = "You are a helpful test agent."})
+`, filepath.Join(dir, "openteam.db"), extDir)
+	if err := os.WriteFile(configPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("write lua config: %v", err)
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("load lua config: %v", err)
+	}
+	a, err := app.New(cfg)
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+
+	task, err := a.Run(ctx, "assistant", "hello")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if task.State != core.TaskCompleted || task.Result != "lua: hello" {
+		t.Fatalf("unexpected task from Lua harness: %+v", task)
+	}
+	inst, err := a.Store.GetAgentInstance(ctx, task.AgentID)
+	if err != nil {
+		t.Fatalf("get agent instance: %v", err)
+	}
+	sessions, err := a.Store.ListSessions(ctx, inst.ID)
+	if err != nil || len(sessions) != 1 || sessions[0].ExternalRef != "lua-session" {
+		t.Fatalf("Lua session not persisted: %+v err=%v", sessions, err)
+	}
+}
+
 func TestUnknownAgent(t *testing.T) {
 	a, err := app.New(testConfig(t))
 	if err != nil {

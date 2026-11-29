@@ -31,9 +31,12 @@ internal/
     mockhost/               shared implementation behind cmd/mockharness and test helper
   process/                  local os/exec process runner (stdin/stdout/stderr, lifecycle)
   store/                    persistence interface + SQLite implementation and migrations
-  config/                   file configuration loading and defaults (JSON first, Lua later)
+  config/                   Lua-only configuration and defaults
+  lua/                      embedded Lua sandbox shared by config and extensions
+  extension/                Lua extension loader, manager, and opent.* API
+  harness/lua/              Go proxy implementing harness.Harness in Lua
   coordinator/              task assignment, state tracking, result recording, event forwarding
-  app/                      composition root: wires config, registry, store, bus, coordinator
+  app/                      composition root: wires config, extensions, registry, store, bus, coordinator
 ```
 
 Dependencies point inward: `cmd` → `app` → (`config`, `coordinator`, `harness`,
@@ -47,7 +50,8 @@ UI package.
   harnesses that support listing/resuming/deleting sessions.
 - `harness.Capabilities`: explicit booleans for optional features (session
   operations, tools/interrupts, provider/model management); no hidden assumptions.
-- `harness.Registry`: named factories; unknown and duplicate names are errors.
+- `harness.Registry`: named `harness.Factory` implementations; unknown and
+  duplicate names are errors. Go functions and Lua factories share it.
 - `core.AgentDefinition`, `core.AgentInstance`, `core.Task`, `core.Session`,
   typed IDs and state enums. Definitions are reusable; instances are runs.
 - `event.Event` with typed `event.Type` constants and a `Bus` supporting
@@ -177,7 +181,7 @@ Workflows and extension plugins are **not** part of this phase.
 ### Phase 4 — Real harness adapters (OpenCode and Pi implemented)
 
 Goal: real harnesses behind the universal interface, selected as plugin-like
-units from Lua/JSON config, with honest capability reporting and deterministic
+units from Lua config, with honest capability reporting and deterministic
 protocol tests. No provider credentials in CI.
 
 - [x] 4.1 Implement `internal/harness/opencode`: ACP v1 JSON-RPC client over
@@ -217,17 +221,53 @@ protocol tests. No provider credentials in CI.
   credentials; record any protocol differences. **Deps:** 4.4/4.8. **Accept:**
   real prompts complete through the CLI with both adapters.
 
-### Phase 5 — Extensions and remote execution
+### Phase 5 — Lua as the extension language (complete)
 
-- Out-of-process extensions with a structured protocol; remote process runner
-  behind the same lifecycle interface as local execution.
-- No speculative implementation before Phase 4 is stable.
+Goal: OpenTeam is a Go-powered, Lua-extensible orchestration platform. Lua is
+the only config language and can implement harness behavior, tools, workflows,
+and team definitions through a documented, capability-based Go API. The
+universal Go harness interface remains unchanged; built-in Go harnesses and
+Lua harnesses meet at one registry.
+
+- [x] 5.1 Make Lua the only configuration language: `config.Load` rejects JSON;
+  add `settings`, `extensions`, and `team(...)` to the Lua DSL; update CLI and
+  config tests. **Deps:** Phase 4. **Accept:** Lua config tests cover structured
+  settings, extension paths, teams, and rejection of JSON paths.
+- [x] 5.2 Generalize `harness.Registry` from Go funcs to `harness.Factory`,
+  keeping the existing `Register(name, func(...))` call sites working.
+  **Deps:** 5.1. **Accept:** registry tests prove duplicate/unknown behavior and
+  Go factories still create adapters.
+- [x] 5.3 Add `internal/extension`: manifest parsing, permission validation,
+  dependency ordering, one VM per extension, lifecycle, registration tables,
+  and a single dispatcher goroutine per VM. **Deps:** 5.1. **Accept:** tests
+  load modules, register harnesses/tools/workflows, reject undeclared APIs, and
+  close cleanly.
+- [x] 5.4 Implement the `opent.*` API: registration, controlled `require`,
+  JSON, logging, time/uuid, confined `fs.read`, event publish/subscribe, and
+  allow-listed `process.spawn`. **Deps:** 5.3. **Accept:** extension tests prove
+  raw OS APIs stay denied and undeclared modules/commands/events/paths fail.
+- [x] 5.5 Add `internal/harness/lua`: Lua factory proxy implementing
+  `harness.Harness`, table conversions, capability validation, typed event
+  forwarding, and lifecycle cleanup. **Deps:** 5.2, 5.3. **Accept:** an app
+  integration test completes a task through a Lua-defined harness and persists
+  its session/result.
+- [x] 5.6 Wire extension loading into `app.New` before coordinator construction
+  and close extension VMs on shutdown. **Deps:** 5.5. **Accept:** existing
+  OpenCode/Pi/linejson tests still pass with no extensions configured.
+- [x] 5.7 Add Lua examples and update `ARCHITECTURE.md`, `DECISIONS.md`
+  (D029–D033 supersede D019/D020/D025), `README.md`, and this plan.
+  **Deps:** 5.1–5.6. **Accept:** docs describe Go runtime + Lua extensions, not
+  a config-only DSL; `go test ./...`, `go test -race ./...`, `go vet ./...`, and
+  `git diff --check` pass.
+
+Remote execution and out-of-process extension protocols remain future work;
+this phase keeps extension code inside the app's sandboxed Lua runtime.
 
 ## First vertical slice and how it is tested
 
 The slice is deliberately narrow and entirely headless:
 
-1. `app.App` loads a small JSON config pointing at a harness named `mock` whose
+1. `app.App` loads a small Lua config pointing at a harness named `mock` whose
    command is the test mock host (or `cmd/mockharness` in manual runs).
 2. The coordinator creates an `AgentDefinition`, an `AgentInstance`, and a
    `Task`, then calls `harness.Start` through the local process runner.
@@ -293,3 +333,14 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   run from `config.example.pi.lua` with `cmd/mockpirpc` printed
   `task ...: completed` and `echo: hello`. Next step: 4.9 live smoke tests for
   OpenCode and Pi with provider credentials.
+- 2026-11-29: Reworked Lua from a config DSL into the configuration and
+  extension language (D029–D033, superseding D019/D020/D025). Lua is now the
+  only config format; JSON loading and `config.example.json` were removed. Added
+  extension manifests, permission-gated `opent.*` APIs, one dispatcher-owned VM
+  per extension, a unified `harness.Factory` registry, and a Lua harness proxy
+  that implements the unchanged `harness.Harness` interface. Tools, workflows,
+  and teams are registered from Lua; `opent.process.spawn` supports controlled
+  line-oriented subprocess protocols. `go test ./...`, `go test -race ./...`,
+  `go vet ./...`, and `git diff --check` pass, including an end-to-end task run
+  through a Lua-defined harness. Live provider smoke tests 4.4/4.9 remain
+  pending because they need signed-in credentials.

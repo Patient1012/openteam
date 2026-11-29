@@ -1,6 +1,6 @@
 -- OpenTeam Lua configuration example.
--- Only config, harness, and agent are available; OS, file, package, and debug
--- APIs are denied by the sandbox.
+-- Config scripts may declare config, harness, agent, extension, and team values;
+-- OS, file, package, and debug APIs are denied by the sandbox.
 
 config {
     data_dir = ".openteam",

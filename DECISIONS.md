@@ -29,6 +29,8 @@ append a new entry with the date and link it to the superseded entry.
   phase and decisions.
 - **Consequence:** Config is declarative in Phase 1; Lua-driven behaviour is not
   available until Phase 3.
+- **Superseded by D029:** Lua is now the only configuration and extension
+  language; JSON config loading was removed in Phase 5.
 
 ## 2026-11-29 — D003: Newline-delimited JSON as the first structured protocol
 
@@ -253,6 +255,9 @@ append a new entry with the date and link it to the superseded entry.
   the sandbox boundary reviewable.
 - **Consequence:** New config fields require an explicit Go callback change;
   unknown fields are rejected rather than ignored.
+- **Superseded by D030:** the config VM keeps strict field validation, but Lua
+  is no longer limited to configuration data; extension VMs receive a documented
+  OpenTeam API.
 
 ## 2026-11-29 — D020: Lua loading is selected by file extension
 
@@ -265,6 +270,8 @@ append a new entry with the date and link it to the superseded entry.
   needs no new CLI flag.
 - **Consequence:** A Lua config must use a `.lua` suffix; JSON remains the
   default for existing paths.
+- **Superseded by D029:** Lua is now the only configuration language; JSON
+  configs are rejected.
 
 ## 2026-11-29 — D021: Lua execution is context-bounded and side-effect free
 
@@ -339,6 +346,8 @@ append a new entry with the date and link it to the superseded entry.
   and a Go adapter keeps protocol handling testable inside the core boundary.
 - **Consequence:** Adding a new harness still requires a registered Go factory,
   but selecting and configuring it stays a config-only change.
+- **Superseded by D031:** Lua extensions can now implement harness behavior in
+  Lua behind the same universal Go interface.
 
 ## 2026-11-29 — D026: ACP fixtures come from a mock agent, not a live provider
 
@@ -382,3 +391,83 @@ append a new entry with the date and link it to the superseded entry.
 - **Consequence:** The mock Pi host strips that prefix; real prompts include
   instructions. `pi.SessionManager` is still not implemented, so capabilities
   report `Sessions: false`.
+
+## 2026-11-29 — D029: Lua is the only configuration language (supersedes D020)
+
+- **Context:** The maintainer clarified that Lua is the primary configuration
+  and extension language, not a second declarative format beside JSON.
+- **Decision:** `config.Load` accepts only `.lua` files. The CLI defaults to
+  `openteam.lua`; JSON loading and `config.example.json` are removed.
+- **Alternatives:** Keep JSON for backwards compatibility; auto-detect format;
+  add a `--format` flag.
+- **Reason:** Two config languages would split the extension model: Lua must
+  own global config, harness config, agents, teams, extensions, tools, and
+  workflows in one place.
+- **Consequence:** Existing JSON configs must be migrated to Lua. Built-in Go
+  harnesses and Lua-defined harnesses are configured by the same Lua script.
+
+## 2026-11-29 — D030: Sandboxed extensions use a documented API (supersedes D019/D021 for extensions)
+
+- **Context:** A config-only sandbox cannot support long-lived adapters,
+  controlled module loading, or event/message exchange.
+- **Decision:** Keep the short-lived config VM side-effect free, and add a
+  second extension VM profile. Extension VMs deny raw `os`, `io`, `package`,
+  `debug`, `require`, and dynamic loading, but receive a versioned `opent.*`
+  API for registration, modules, events, logging, JSON, filesystem reads,
+  and controlled process spawning. Every capability is granted by a Lua
+  extension manifest and denied by default.
+- **Alternatives:** Give every Lua script full standard libraries; expose raw
+  Go reflection; run extensions as unrestricted OS processes.
+- **Reason:** Lua is now executable extension code, so it needs an API, but the
+  security boundary must stay explicit and reviewable.
+- **Consequence:** D019's strict config callbacks remain for config values;
+  D021's context bound remains, with extension VMs owned by the app lifecycle.
+  Raw OS access and network access are still unavailable.
+
+## 2026-11-29 — D031: Lua harnesses implement the universal interface (supersedes D025)
+
+- **Context:** Harnesses must be implementable in Lua, but the Go coordinator
+  depends on the stable `harness.Harness` interface.
+- **Decision:** Generalize `harness.Registry` to store `harness.Factory`
+  implementations. Built-in Go factories and `internal/harness/lua.Factory`
+  both register through it. The Lua factory calls a Lua function that returns
+  a table implementing `name`, `capabilities`, `start`, `send`, `stop`,
+  `events` via `opent.event.publish`, and `close`.
+- **Alternatives:** Give Lua a separate harness protocol; make the coordinator
+  branch on harness source; parse Lua adapter output from a subprocess.
+- **Reason:** The universal interface stays the single contract; only the
+  implementation language changes. Go keeps lifecycle and concurrency.
+- **Consequence:** Capabilities are reported by Lua and validated in Go;
+  `SessionManager` remains false until implemented in the Go proxy. Protocol
+  code can live in Lua without changing the coordinator.
+
+## 2026-11-29 — D032: Extension VMs are single-threaded dispatchers
+
+- **Context:** `gopher-lua` states are not safe for concurrent use, while
+  harness calls and event callbacks arrive from several goroutines.
+- **Decision:** Each extension owns one long-lived VM with a Go dispatcher
+  goroutine. All calls, module loads, process callbacks, and event callbacks
+  are serialized through that dispatcher. Synchronous calls wait with a
+  context; asynchronous callbacks are enqueued.
+- **Alternatives:** Create a VM per task; wrap every call in a mutex at call
+  sites; allow direct cross-goroutine LState access.
+- **Reason:** A single owner prevents races and keeps extension state coherent;
+  per-task VMs would duplicate modules and complicate shared tools/workflows.
+- **Consequence:** Lua code must not block inside a callback; long work belongs
+  in controlled process APIs. `App.Close` closes VMs after harnesses stop.
+
+## 2026-11-29 — D033: Extension process and path access is allow-listed
+
+- **Context:** Lua harnesses need to communicate with subprocesses and read
+  local modules, but must not gain arbitrary OS access.
+- **Decision:** `opent.process.spawn` accepts only commands named in the
+  extension manifest, confines `dir` to the extension root or declared paths,
+  and exposes line-oriented stdout to a Lua callback. `opent.fs.read` and
+  `opent.require` are confined to the same roots and reject symlinks. Network
+  access is not exposed.
+- **Alternatives:** Allow `os.execute` and `io.open`; use shell strings;
+  permit any absolute path from Lua.
+- **Reason:** Controlled APIs cover real harness protocols (ACP, RPC, line
+  JSON) without exposing the host.
+- **Consequence:** Extension fixtures can spawn allow-listed helpers in tests;
+  new integrations require an explicit manifest permission change.
