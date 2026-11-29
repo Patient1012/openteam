@@ -1,0 +1,146 @@
+# OpenTeam Technical Decisions
+
+Decisions are recorded as small ADR-style entries. When a decision changes,
+append a new entry with the date and link it to the superseded entry.
+
+## 2026-11-29 — D001: Empty repository, build from scratch
+
+- **Context:** `openteam/` had no files, module, or git history.
+- **Decision:** Initialise a fresh Go module `github.com/noah/openteam` and a git
+  repository in `openteam/`, matching the maintainer's existing local Go module
+  naming convention (`github.com/noah/...`).
+- **Alternatives:** Reuse `simple-persona-harness` code; place OpenTeam inside an
+  existing project.
+- **Reason:** OpenTeam is a separate product with different architecture; copying
+  a TUI-first codebase would violate core/client separation.
+- **Consequence:** No shared code with the TUI; the mock harness is written from
+  scratch for protocol testing.
+
+## 2026-11-29 — D002: Core starts with JSON config, Lua added later
+
+- **Context:** Lua is a project goal, but the first vertical slice must not
+  depend on a parser/runtime that is not yet vetted.
+- **Decision:** `internal/config` reads JSON with the standard library in Phase 1.
+  Lua becomes an additional configuration/definition source in Phase 3 behind
+  explicit APIs.
+- **Alternatives:** Make Lua the primary config format immediately; use YAML.
+- **Reason:** Standard-library JSON removes a dependency and keeps the slice
+  testable. Lua execution raises sandboxing questions that deserve their own
+  phase and decisions.
+- **Consequence:** Config is declarative in Phase 1; Lua-driven behaviour is not
+  available until Phase 3.
+
+## 2026-11-29 — D003: Newline-delimited JSON as the first structured protocol
+
+- **Context:** Harnesses such as OpenCode may offer JSON-RPC over stdio;
+  the mock needs a simple, deterministic protocol for tests.
+- **Decision:** Use one JSON object per line over stdin/stdout for request,
+  response, and event frames inside `harness/linejson`. Framing lives in the
+  adapter; stderr is treated as logs only.
+- **Alternatives:** Raw text with sentinel markers; full JSON-RPC 2.0 including
+  batching and notifications immediately; WebSockets.
+- **Reason:** Line framing is easy to test and debug, and has the same lifecycle
+  shape as JSON-RPC (id, method, params, result, error). Batching is not needed
+  for the slice; it can be added inside the adapter later without affecting the
+  core.
+- **Consequence:** Adapters for real harnesses can replace framing while keeping
+  `harness.Harness` unchanged.
+
+## 2026-11-29 — D004: SQLite via a single store interface
+
+- **Context:** Persistent state is required, but the core must not depend on
+  database details.
+- **Decision:** Define `store.Store` in the core-facing package; implement it once
+  with `database/sql` and a Go SQLite driver. Driver choice is an implementation
+  detail revisited when the dependency is added.
+- **Alternatives:** Store JSON files; expose `database/sql` directly to the
+  coordinator.
+- **Reason:** Files cannot express task/index relationships reliably; exposing
+  SQL would couple all callers to SQLite and make testing harder.
+- **Consequence:** Tests can use a temporary database or a future fake store
+  without changing coordinator code.
+
+## 2026-11-29 — D005: Synchronous coordinator for the first slice
+
+- **Context:** A full event-driven autonomous coordinator would require task
+  queues, delegation, and cancellation semantics before anything runs.
+- **Decision:** Phase 1 exposes `Coordinator.Execute(ctx, request)` which runs a
+  single task to completion and stops the agent. Phase 2 adds asynchronous
+  assignment and delegation.
+- **Alternatives:** Build the full planner/queue first.
+- **Reason:** The priority is a verified process → message → event → result →
+  shutdown path. A synchronous API is easier to test and is a subset of the
+  later async design.
+- **Consequence:** Callers cannot run parallel tasks through the coordinator
+  until Phase 2; this is documented rather than hidden.
+
+## 2026-11-29 — D006: Capability flags instead of assumed features
+
+- **Context:** Harnesses differ: some support sessions, tools, interrupts, or
+  their own models; others do not.
+- **Decision:** `harness.Capabilities` reports optional features, and optional
+  method sets (e.g. `SessionManager`) are separate interfaces discovered by type
+  assertion.
+- **Alternatives:** One large interface where unsupported methods return errors.
+- **Reason:** A large interface makes it impossible to tell whether a feature is
+  genuinely absent or simply failing, and encourages adapters to fake support.
+- **Consequence:** Callers must check capabilities before use; tests cover both
+  capable and incapable harnesses.
+
+## 2026-11-29 — D007: No terminal emulator in the core
+
+- **Context:** Agents should be able to run headlessly with permitted tools.
+- **Decision:** The process layer uses `os/exec` with piped stdio only. Pseudo-
+  terminal allocation is not part of Phase 1.
+- **Alternatives:** Always attach a PTY because some CLIs behave differently.
+- **Reason:** A PTY is a presentation concern and breaks clean protocol framing;
+  harnesses that need one can request it through their own adapter later.
+- **Consequence:** Real harness adapters may need to add PTY support behind their
+  own configuration, without changing the core.
+
+## 2026-11-29 — D008: modernc.org/sqlite v1.60.0 as the first driver
+
+- **Context:** `store.Store` needs a SQLite implementation that works on the
+  maintainer's Linux machine and remains portable.
+- **Decision:** Use `modernc.org/sqlite` (pure Go, no CGO) via `database/sql`.
+- **Alternatives:** `mattn/go-sqlite3` (requires CGO/gcc); a bespoke file store.
+- **Reason:** The driver downloaded cleanly from the Go proxy, needs no C
+  toolchain at runtime, and keeps the core portable.
+- **Consequence:** The dependency is confined to `internal/store/sqlite.go`;
+  swapping drivers does not affect other packages.
+
+## 2026-11-29 — D009: Subscriptions expose Done instead of closing their event channel
+
+- **Context:** A publisher can race with a subscriber cancelling; closing the
+  events channel from the bus risks send-on-closed-channel panics.
+- **Decision:** `event.Subscription` exposes `C()` and `Done()`. Cancellation
+  removes the subscriber and closes `Done`, but never closes `C()`. Harness
+  adapters (single-publisher channels) do close their own event channels.
+- **Alternatives:** Close `C()` under the bus mutex and synchronise all sends.
+- **Reason:** Avoids a class of races without a global send lock, and gives
+  consumers a clear cancellation signal.
+- **Consequence:** Consumers must select on both `C()` and `Done()` when they
+  need to notice cancellation; the coordinator does this via context.
+
+## 2026-11-29 — D010: Config is the definition source in Phase 1
+
+- **Context:** The SQLite schema includes `agent_definitions`, but the
+  coordinator needs a definition before it can create an instance.
+- **Decision:** In Phase 1, `app.App` loads definitions from JSON config and
+  does not write them to SQLite. Instances, sessions, tasks, and results are
+  persisted.
+- **Alternatives:** Persist definitions on every app start.
+- **Reason:** Config remains the editable source of truth until Lua definitions
+  and a definition API exist; duplicating them would introduce sync problems.
+- **Consequence:** The definition table is ready but unused in Phase 1; an
+  integration test asserts no definition row is created.
+
+## 2026-11-29 — D011: No harness instance caching in Phase 1
+
+- **Context:** A coordinator could reuse harness instances across tasks.
+- **Decision:** `app.resolver` creates a fresh harness instance per task.
+- **Alternatives:** Cache one adapter per configured harness name.
+- **Reason:** The linejson adapter owns one process/session in Phase 1; caching
+  would make a second task fail or silently share state.
+- **Consequence:** Each task has an isolated process and clean shutdown. Caching
+  becomes useful only after adapters support multiple sessions (Phase 2+).

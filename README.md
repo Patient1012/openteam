@@ -1,0 +1,103 @@
+# OpenTeam (Go core)
+
+OpenTeam is an open-source platform for orchestrating multiple independent AI
+agents. This repository contains the **Go core only**: process management, a
+universal harness interface, events, tasks, configuration, and persistence.
+The TUI is a client of this core and is intentionally not part of it.
+
+Status: **Phase 1 vertical slice complete**. The core starts a mock harness as
+a headless subprocess, sends it a message, receives typed events, records the
+task result in SQLite, and shuts the process down cleanly. No Pi, OpenCode,
+provider, Lua runtime, TUI, or extension system is included yet.
+
+See [PLAN.md](PLAN.md), [ARCHITECTURE.md](ARCHITECTURE.md), and
+[DECISIONS.md](DECISIONS.md) for the implementation plan, boundaries, and design
+rationale.
+
+## Layout
+
+```text
+cmd/openteam/              headless CLI client
+cmd/mockharness/           mock harness process for tests and demos
+internal/core/             agent definitions/instances, tasks, sessions, IDs
+internal/message/          harness-neutral message format
+internal/event/            typed events and in-process bus
+internal/harness/          universal interface, capabilities, registry
+internal/harness/mock/     in-process mock harness
+internal/harness/linejson/ newline-delimited JSON protocol adapter
+internal/harness/mockhost/ shared mock process protocol implementation
+internal/process/          local os/exec subprocess lifecycle
+internal/store/            persistence interface + SQLite implementation
+internal/config/           declarative JSON configuration
+internal/coordinator/      task execution and result recording
+internal/app/              composition root used by clients
+```
+
+## Requirements
+
+- Go 1.27 or newer
+- No CGO requirement (SQLite driver is pure Go)
+
+## Quick start
+
+```sh
+go build -o bin/mockharness ./cmd/mockharness
+go build -o bin/openteam ./cmd/openteam
+cp config.example.json openteam.json
+./bin/openteam run -config openteam.json -agent assistant -message hello
+```
+
+Expected output:
+
+```text
+task <id>: completed
+echo: hello
+```
+
+Agent definitions come from the JSON config in Phase 1; instances, sessions,
+tasks, and results are persisted in SQLite.
+
+## Configuration
+
+```json
+{
+  "database_path": ".openteam/openteam.db",
+  "default_harness": "mock",
+  "harnesses": {
+    "mock": {
+      "type": "linejson",
+      "command": "./bin/mockharness"
+    }
+  },
+  "agents": {
+    "assistant": {
+      "harness": "mock",
+      "instructions": "You are a helpful assistant."
+    }
+  }
+}
+```
+
+`harnesses` entries are named configurations used by agents. `type` selects a
+registered adapter (`linejson` or `mock`). Capability hints can be supplied in
+`options`, for example `"sessions": "false"`.
+
+## Testing
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```
+
+The end-to-end test in `internal/app` uses the test-binary helper-process
+pattern to start the mock host, then verifies emitted events, the persisted
+`"echo: hello"` result, the stopped instance, and clean shutdown.
+
+## Roadmap
+
+1. Phase 1 — foundation and vertical slice (complete).
+2. Phase 2 — async task pump, delegation, cancellation.
+3. Phase 3 — Lua configuration and sandboxed extensions.
+4. Phase 4 — one real harness adapter (Pi or OpenCode).
+5. Phase 5 — remote execution and out-of-process extensions.

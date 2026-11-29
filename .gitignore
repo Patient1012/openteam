@@ -1,0 +1,12 @@
+# Go build/test artifacts
+*.exe
+*.test
+*.out
+/bin/
+/dist/
+
+# Local state
+.openteam/
+*.db
+*.db-shm
+*.db-wal

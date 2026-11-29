@@ -1,0 +1,20 @@
+{
+  "data_dir": ".openteam",
+  "default_harness": "mock",
+  "harnesses": {
+    "mock": {
+      "type": "linejson",
+      "command": "./bin/mockharness",
+      "options": {
+        "tools": "true",
+        "managed_models": "true"
+      }
+    }
+  },
+  "agents": {
+    "assistant": {
+      "harness": "mock",
+      "instructions": "You are a helpful test agent."
+    }
+  }
+}

@@ -1,0 +1,167 @@
+# OpenTeam Implementation Plan
+
+This is the persistent source of truth for progress. Update it at the start and
+end of every session. Do not mark a task complete until it is implemented and
+verified by tests.
+
+## Repository state atplanning time
+
+- `/home/noah/Projects/openteam` was empty: no code, docs, module, or git repo.
+- Local toolchain: Go 1.27.4, gcc, sqlite3 CLI, network access to
+  `proxy.golang.org`.
+- Related local project `../simple-persona-harness` is a Bubble Tea TUI with
+  provider abstractions. It is **not** part of OpenTeam and is not a dependency;
+  it only confirms the maintainer's Go style (small `internal/` packages and
+  table-driven tests).
+- No TUI, harness binary, or provider is available inside this repository yet.
+
+## Package structure (proposed)
+
+```text
+cmd/
+  openteam/                 thin, headless CLI entry point (no TUI)
+  mockharness/              test harness executable speaking the line JSON protocol
+internal/
+  core/                     domain types: definitions, instances, tasks, sessions, IDs, states
+  event/                    typed events and in-process event bus
+  message/                  internal message format
+  harness/                  universal harness interface, capabilities, registry
+    mock/                   in-process mock harness for unit tests
+    linejson/               JSON-lines harness adapter (protocol stays in the adapter)
+    mockhost/               shared implementation behind cmd/mockharness and test helper
+  process/                  local os/exec process runner (stdin/stdout/stderr, lifecycle)
+  store/                    persistence interface + SQLite implementation and migrations
+  config/                   file configuration loading and defaults (JSON first, Lua later)
+  coordinator/              task assignment, state tracking, result recording, event forwarding
+  app/                      composition root: wires config, registry, store, bus, coordinator
+```
+
+Dependencies point inward: `cmd` → `app` → (`config`, `coordinator`, `harness`,
+`store`) → (`core`, `event`, `message`, `process`). No package imports `cmd` or a
+UI package.
+
+## Major interfaces and data structures
+
+- `harness.Harness`: `Name`, `Capabilities`, `Start`, `Send`, `Stop`, `Events`,
+  `Close`. `harness.SessionManager` is a separate optional interface for
+  harnesses that support listing/resuming/deleting sessions.
+- `harness.Capabilities`: explicit booleans for optional features (session
+  operations, tools/interrupts, provider/model management); no hidden assumptions.
+- `harness.Registry`: named factories; unknown and duplicate names are errors.
+- `core.AgentDefinition`, `core.AgentInstance`, `core.Task`, `core.Session`,
+  typed IDs and state enums. Definitions are reusable; instances are runs.
+- `event.Event` with typed `event.Type` constants and a `Bus` supporting
+  subscribe/publish/unsubscribe/close.
+- `message.Message` with role, text, and timestamps.
+- `store.Store`: CRUD for definitions, instances, tasks, and sessions behind an
+  interface; SQLite is the first implementation.
+- `coordinator.Coordinator`: synchronous `Execute` for the first vertical slice;
+  asynchronous delegation is deliberately deferred.
+
+## Phases
+
+Status legend: `[ ]` not started, `[~]` in progress, `[x]` complete and verified.
+
+### Phase 0 — Planning and documentation
+
+- [x] Inspect repository, toolchain, and constraints.
+- [x] Propose package structure and major interfaces above.
+- [x] Create `PLAN.md`, `ARCHITECTURE.md`, `DECISIONS.md`.
+- [x] Explain the first vertical slice and its test strategy (below).
+
+### Phase 1 — Foundation and vertical slice (current)
+
+Goal: OpenTeam starts a harness process headlessly, sends a message, receives
+events, records the result in SQLite, and shuts down cleanly. Uses a mock
+harness process only.
+
+- [x] 1.1 Bootstrap Go module (`github.com/noah/openteam`), `.gitignore`,
+  `README.md`, and git repository. **Deps:** Phase 0. **Accept:** `go build ./...`
+  succeeds.
+- [x] 1.2 Implement `internal/core` domain types and `internal/message`. **Deps:**
+  1.1. **Accept:** unit tests cover state transitions/validation helpers.
+- [x] 1.3 Implement `internal/event` typed events and bus. **Deps:** 1.2.
+  **Accept:** tests for publish, multiple subscribers, unsubscribe, close,
+  context cancellation.
+- [x] 1.4 Implement `internal/harness` interface, capabilities, registry, errors.
+  **Deps:** 1.2. **Accept:** registry tests for duplicate/unknown names and
+  capability reporting.
+- [x] 1.5 Implement in-process `harness/mock`. **Deps:** 1.3, 1.4. **Accept:**
+  lifecycle test: start → send → events → stop → close.
+- [x] 1.6 Implement `internal/process` local `os/exec` runner (context
+  cancellation, stdout/stderr pipes, clean terminate). **Deps:** 1.1. **Accept:**
+  tests with a helper process prove start, write/read, and termination.
+- [x] 1.7 Implement `harness/linejson` adapter and `cmd/mockharness` mock host
+  using newline-delimited JSON requests, responses, and events. **Deps:** 1.4,
+  1.6. **Accept:** adapter test starts the mock host, exchanges messages,
+  receives typed events, and stops cleanly.
+- [x] 1.8 Implement `store.Store` interface and SQLite implementation with
+  schema creation for definitions, instances, tasks, sessions. **Deps:** 1.2.
+  **Accept:** CRUD tests against a temporary database; missing rows return a
+  sentinel error.
+- [x] 1.9 Implement `config` loader (JSON file + defaults). **Deps:** 1.1.
+  **Accept:** tests for defaults, load, invalid input.
+- [x] 1.10 Implement `coordinator.Coordinator.Execute` and `app.App` composition
+  root. **Deps:** 1.3, 1.4, 1.8, 1.9. **Accept:** end-to-end vertical slice test
+  asserts events, persisted task/result, and clean process shutdown.
+- [x] 1.11 Implement minimal headless `cmd/openteam` CLI (`run` with config,
+  agent, message). **Deps:** 1.10. **Accept:** manual run printed
+  `task <id>: completed` and `echo: hello`.
+- [~] 1.12 Run `go test ./...` and `go vet ./...`; update docs and commit.
+  **Deps:** all above. **Accept:** clean test/vet run, docs and PLAN current.
+
+### Phase 2 — Async coordination and delegation
+
+- Task queue, `AssignTask`/`CompleteTask`/`FailTask`, event-driven coordinator
+  pump, task lifecycle persistence, cancellation.
+- Tests: concurrent tasks, failure paths, coordinator shutdown.
+
+### Phase 3 — Configuration and Lua layer
+
+- Lua-based config and agent definitions via an embedded Lua runtime, with an
+  explicit allow-listed Go API and no unrestricted OS access.
+- Tests: load Lua definition, deny forbidden API, sandbox boundaries.
+
+### Phase 4 — Real harness adapters
+
+- One real harness (OpenCode or Pi) behind the universal interface after the
+  core lifecycle is stable. Capability detection and session operations only
+  where the harness supports them.
+- Tests: protocol-level fixtures recorded from that harness; lifecycle tests.
+
+### Phase 5 — Extensions and remote execution
+
+- Out-of-process extensions with a structured protocol; remote process runner
+  behind the same lifecycle interface as local execution.
+- No speculative implementation before Phase 4 is stable.
+
+## First vertical slice and how it is tested
+
+The slice is deliberately narrow and entirely headless:
+
+1. `app.App` loads a small JSON config pointing at a harness named `mock` whose
+   command is the test mock host (or `cmd/mockharness` in manual runs).
+2. The coordinator creates an `AgentDefinition`, an `AgentInstance`, and a
+   `Task`, then calls `harness.Start` through the local process runner.
+3. It sends a `message.Message` with text `"hello"` to the running harness.
+4. The mock host emits `message.started` and `message.completed` (payload
+   `"echo: hello"`) as newline-delimited JSON on stdout; the adapter converts
+   them to typed `event.Event` values and forwards them to the event bus.
+5. The coordinator marks the task complete, stores its result in SQLite, calls
+   `harness.Stop`, and closes the runner.
+6. An integration test in `internal/app` uses a temporary SQLite database and
+   the test-binary helper-process pattern to assert: exactly one agent started
+   event, message completion text, task state `completed`, persisted result,
+   instance state `stopped`, and no surviving child process/handle.
+
+This proves process management, harness abstraction, events, tasks, persistence,
+and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
+
+## Session log
+
+- 2026-11-29: Created plan, architecture, and decisions documents. No core code
+  written yet.
+- 2026-11-29: Implemented Phase 1 through task 1.11. `go test ./...`,
+  `go test -race ./...`, and `go vet ./...` pass. CLI smoke test with the
+  mock harness returned `echo: hello`. Remaining: final doc updates, commit.
+  No blockers. Next task after Phase 1: 2.1 async task pump/delegation.
