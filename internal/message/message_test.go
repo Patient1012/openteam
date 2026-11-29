@@ -3,7 +3,7 @@ package message_test
 import (
 	"testing"
 
-	"github.com/noah/openteam/internal/message"
+	"github.com/Patient1012/openteam/internal/message"
 )
 
 func TestNew(t *testing.T) {

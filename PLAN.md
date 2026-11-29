@@ -75,7 +75,7 @@ Goal: OpenTeam starts a harness process headlessly, sends a message, receives
 events, records the result in SQLite, and shuts down cleanly. Uses a mock
 harness process only.
 
-- [x] 1.1 Bootstrap Go module (`github.com/noah/openteam`), `.gitignore`,
+- [x] 1.1 Bootstrap Go module (`github.com/Patient1012/openteam`), `.gitignore`,
   `README.md`, and git repository. **Deps:** Phase 0. **Accept:** `go build ./...`
   succeeds.
 - [x] 1.2 Implement `internal/core` domain types and `internal/message`. **Deps:**
@@ -233,3 +233,7 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   `go test -race ./...`, and `go vet ./...` pass. Commit `49e06d6` contains the
   implementation; a docs-only follow-up marks 3.4 complete. No blockers. Next
   session: read the three docs, then start Phase 4 (real harness adapter).
+- 2026-11-29: Created the public GitHub remote
+  `https://github.com/Patient1012/openteam` with `gh` and changed the Go module
+  path from `github.com/noah/openteam` to `github.com/Patient1012/openteam`
+  (D022). Next step: verify and push all local commits.

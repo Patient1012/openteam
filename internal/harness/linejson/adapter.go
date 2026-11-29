@@ -10,10 +10,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/noah/openteam/internal/event"
-	"github.com/noah/openteam/internal/harness"
-	"github.com/noah/openteam/internal/message"
-	"github.com/noah/openteam/internal/process"
+	"github.com/Patient1012/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/harness"
+	"github.com/Patient1012/openteam/internal/message"
+	"github.com/Patient1012/openteam/internal/process"
 )
 
 // Adapter drives a harness process that speaks the linejson protocol. One

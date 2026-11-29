@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/noah/openteam/internal/app"
-	"github.com/noah/openteam/internal/config"
+	"github.com/Patient1012/openteam/internal/app"
+	"github.com/Patient1012/openteam/internal/config"
 )
 
 func main() {

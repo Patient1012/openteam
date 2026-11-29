@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/noah/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/event"
 )
 
 func TestBusPublishToSubscribers(t *testing.T) {

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/noah/openteam/internal/event"
-	"github.com/noah/openteam/internal/harness"
-	"github.com/noah/openteam/internal/message"
+	"github.com/Patient1012/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/harness"
+	"github.com/Patient1012/openteam/internal/message"
 )
 
 // Option configures a Mock.

@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/noah/openteam/internal/core"
-	"github.com/noah/openteam/internal/event"
-	"github.com/noah/openteam/internal/harness"
-	"github.com/noah/openteam/internal/harness/linejson"
-	"github.com/noah/openteam/internal/harness/mockhost"
-	"github.com/noah/openteam/internal/message"
+	"github.com/Patient1012/openteam/internal/core"
+	"github.com/Patient1012/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/harness"
+	"github.com/Patient1012/openteam/internal/harness/linejson"
+	"github.com/Patient1012/openteam/internal/harness/mockhost"
+	"github.com/Patient1012/openteam/internal/message"
 )
 
 func TestMain(m *testing.M) {

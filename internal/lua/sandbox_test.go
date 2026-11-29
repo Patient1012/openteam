@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	corelua "github.com/noah/openteam/internal/lua"
+	corelua "github.com/Patient1012/openteam/internal/lua"
 )
 
 func TestSandboxAllowsSafeLibraries(t *testing.T) {

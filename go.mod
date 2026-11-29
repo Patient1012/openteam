@@ -1,4 +1,4 @@
-module github.com/noah/openteam
+module github.com/Patient1012/openteam
 
 go 1.27
 

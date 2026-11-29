@@ -13,6 +13,8 @@ tasks, recover pending tasks after a restart, and shut down deterministically.
 Configuration can be written in JSON or in a sandboxed Lua DSL. No Pi,
 OpenCode, provider, TUI, or extension system is included yet.
 
+Repository: https://github.com/Patient1012/openteam
+
 See [PLAN.md](PLAN.md), [ARCHITECTURE.md](ARCHITECTURE.md), and
 [DECISIONS.md](DECISIONS.md) for the implementation plan, boundaries, and design
 rationale.

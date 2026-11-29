@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/noah/openteam/internal/core"
+	"github.com/Patient1012/openteam/internal/core"
 )
 
 const (

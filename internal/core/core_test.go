@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/noah/openteam/internal/core"
+	"github.com/Patient1012/openteam/internal/core"
 )
 
 func TestNewIDIsUniqueAndPrefixed(t *testing.T) {

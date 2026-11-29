@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/noah/openteam/internal/process"
+	"github.com/Patient1012/openteam/internal/process"
 )
 
 func TestMain(m *testing.M) {

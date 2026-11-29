@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/noah/openteam/internal/core"
-	corelua "github.com/noah/openteam/internal/lua"
+	"github.com/Patient1012/openteam/internal/core"
+	corelua "github.com/Patient1012/openteam/internal/lua"
 	glua "github.com/yuin/gopher-lua"
 )
 

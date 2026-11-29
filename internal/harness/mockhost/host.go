@@ -9,7 +9,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/noah/openteam/internal/harness/linejson"
+	"github.com/Patient1012/openteam/internal/harness/linejson"
 )
 
 // Main runs the protocol loop until stdin closes or a stop request arrives.

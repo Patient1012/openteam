@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/noah/openteam/internal/app"
-	"github.com/noah/openteam/internal/config"
-	"github.com/noah/openteam/internal/core"
-	"github.com/noah/openteam/internal/event"
-	"github.com/noah/openteam/internal/harness/mockhost"
-	"github.com/noah/openteam/internal/store"
+	"github.com/Patient1012/openteam/internal/app"
+	"github.com/Patient1012/openteam/internal/config"
+	"github.com/Patient1012/openteam/internal/core"
+	"github.com/Patient1012/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/harness/mockhost"
+	"github.com/Patient1012/openteam/internal/store"
 )
 
 func mockhostMain() { mockhost.Main() }

@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/noah/openteam/internal/core"
-	"github.com/noah/openteam/internal/harness"
+	"github.com/Patient1012/openteam/internal/core"
+	"github.com/Patient1012/openteam/internal/harness"
 )
 
 // HarnessConfig describes one harness available to agents. Name is the key in

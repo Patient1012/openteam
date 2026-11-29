@@ -280,3 +280,17 @@ append a new entry with the date and link it to the superseded entry.
   is disproportionate for a local config file.
 - **Consequence:** Tests assert forbidden calls fail and an infinite loop is
   stopped by the deadline.
+
+## 2026-11-29 — D022: Module path follows the GitHub remote (supersedes D001)
+
+- **Context:** `gh` is authenticated as `Patient1012`, so the public remote was
+  created at `github.com/Patient1012/openteam`. The initial module path from
+  D001 (`github.com/noah/openteam`) no longer matches the remote.
+- **Decision:** Change the Go module path and all internal imports to
+  `github.com/Patient1012/openteam`. D001 remains as the historical starting
+  decision; this entry supersedes only its module-path choice.
+- **Alternatives:** Keep the mismatched module path; create the repo under a
+  different account (not possible with the current token).
+- **Reason:** Go import paths should resolve to the canonical public location.
+- **Consequence:** Downstream users import `github.com/Patient1012/openteam/...`.
+  A full test run verifies import consistency before pushing.

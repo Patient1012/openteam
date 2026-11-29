@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/noah/openteam/internal/core"
+	"github.com/Patient1012/openteam/internal/core"
 
 	// Pure-Go SQLite driver; no CGO is required to run the core.
 	_ "modernc.org/sqlite"

@@ -2,7 +2,7 @@
 // linejson adapter. It is not a product harness.
 package main
 
-import "github.com/noah/openteam/internal/harness/mockhost"
+import "github.com/Patient1012/openteam/internal/harness/mockhost"
 
 func main() {
 	mockhost.Main()
