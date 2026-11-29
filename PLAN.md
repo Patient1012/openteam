@@ -140,9 +140,10 @@ autonomous agent planning is introduced.
   (`Submit`, `Delegate`, `Status`, `Serve`, `Shutdown`). **Deps:** 2.4.
   **Accept:** app-level integration test submits tasks, runs the worker pool,
   verifies results in SQLite and events on the bus, then shuts down.
-- [~] 2.6 Update `ARCHITECTURE.md`, `DECISIONS.md`, `README.md`, and this plan;
+- [x] 2.6 Update `ARCHITECTURE.md`, `DECISIONS.md`, `README.md`, and this plan;
   run `go test ./...`, `go test -race ./...`, `go vet ./...`, and commit.
-  **Deps:** 2.1–2.5. **Accept:** clean checks and current docs.
+  **Deps:** 2.1–2.5. **Accept:** clean checks and current docs; implementation
+  commit `83bce2c` plus a docs-only follow-up.
 
 ### Phase 3 — Configuration and Lua layer
 
@@ -198,5 +199,7 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   events, store migration and queue listing, shared prepare/runTask, Submit/
   Delegate, worker pool with recovery, Shutdown/cancellation, config and app
   wiring. Fixed a bus close/cancel panic and a cancellation persistence bug.
-  `go test ./...`, `go test -race ./...`, and `go vet ./...` pass. Remaining:
-  final commit for 2.6. Next session: Phase 3 (Lua config and sandbox).
+  `go test ./...`, `go test -race ./...`, and `go vet ./...` pass. Commit
+  `83bce2c` contains the implementation; a docs-only follow-up marks 2.6
+  complete. No blockers. Next session: read the three docs, then start Phase 3
+  (Lua config and sandbox).
