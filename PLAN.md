@@ -107,8 +107,9 @@ harness process only.
 - [x] 1.11 Implement minimal headless `cmd/openteam` CLI (`run` with config,
   agent, message). **Deps:** 1.10. **Accept:** manual run printed
   `task <id>: completed` and `echo: hello`.
-- [~] 1.12 Run `go test ./...` and `go vet ./...`; update docs and commit.
-  **Deps:** all above. **Accept:** clean test/vet run, docs and PLAN current.
+- [x] 1.12 Run `go test ./...`, `go test -race ./...`, and `go vet ./...`;
+  update docs and commit. **Deps:** all above. **Accept:** clean test/vet run,
+  docs and PLAN current; commit `44514cd` created (plus a docs-only follow-up).
 
 ### Phase 2 — Async coordination and delegation
 
@@ -161,7 +162,8 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
 
 - 2026-11-29: Created plan, architecture, and decisions documents. No core code
   written yet.
-- 2026-11-29: Implemented Phase 1 through task 1.11. `go test ./...`,
-  `go test -race ./...`, and `go vet ./...` pass. CLI smoke test with the
-  mock harness returned `echo: hello`. Remaining: final doc updates, commit.
-  No blockers. Next task after Phase 1: 2.1 async task pump/delegation.
+- 2026-11-29: Implemented Phase 1. `go test ./...`, `go test -race ./...`, and
+  `go vet ./...` pass. CLI smoke test with the mock harness returned
+  `echo: hello`. Commit `44514cd` contains the implementation; a docs-only
+  follow-up commit marks 1.12 complete. No blockers. Next session: read the
+  three docs, then start Phase 2.1 (async task pump and delegation).
