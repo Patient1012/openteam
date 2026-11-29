@@ -14,8 +14,12 @@ import (
 	glua "github.com/yuin/gopher-lua"
 )
 
-// ErrVMClosed indicates use of an extension VM after shutdown.
-var ErrVMClosed = errors.New("extension: VM is closed")
+var (
+	// ErrVMClosed indicates use of an extension VM after shutdown.
+	ErrVMClosed = errors.New("extension: VM is closed")
+	// ErrNoMethod indicates that a Lua table has no such method.
+	ErrNoMethod = errors.New("extension: method is not defined")
+)
 
 // HarnessRegistration records a Lua factory registered with the Go core.
 type HarnessRegistration struct {
@@ -109,11 +113,21 @@ func NewVM(ctx context.Context, name, root string, permissions Permissions, bus 
 
 // Call invokes a Lua value on the VM's dispatcher goroutine.
 func (vm *VM) Call(ctx context.Context, fn glua.LValue, args ...glua.LValue) ([]glua.LValue, error) {
+	return vm.CallBuilder(ctx, fn, func(*glua.LState) []glua.LValue { return args })
+}
+
+// CallBuilder is Call with arguments constructed on the dispatcher goroutine.
+// Lua tables must never be built from a different goroutine.
+func (vm *VM) CallBuilder(ctx context.Context, fn glua.LValue, build func(*glua.LState) []glua.LValue) ([]glua.LValue, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	result := make(chan callResult, 1)
 	job := func() {
+		var args []glua.LValue
+		if build != nil {
+			args = build(vm.L)
+		}
 		values, err := vm.call(ctx, fn, args...)
 		result <- callResult{values: values, err: err}
 	}
@@ -131,6 +145,73 @@ func (vm *VM) Call(ctx context.Context, fn glua.LValue, args ...glua.LValue) ([]
 		return nil, ctx.Err()
 	case <-vm.done:
 		return nil, ErrVMClosed
+	}
+}
+
+// CallField invokes a method on a Lua table on the VM's dispatcher goroutine.
+// Looking up the field on the dispatcher keeps all LState access serialized.
+func (vm *VM) CallField(ctx context.Context, table *glua.LTable, name string, args ...glua.LValue) ([]glua.LValue, error) {
+	return vm.CallFieldBuilder(ctx, table, name, func(*glua.LState) []glua.LValue { return args })
+}
+
+// CallFieldBuilder is CallField with arguments constructed on the dispatcher.
+func (vm *VM) CallFieldBuilder(ctx context.Context, table *glua.LTable, name string, build func(*glua.LState) []glua.LValue) ([]glua.LValue, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result := make(chan callResult, 1)
+	job := func() {
+		fn := table.RawGetString(name)
+		if fn == glua.LNil {
+			result <- callResult{err: fmt.Errorf("%w: %s", ErrNoMethod, name)}
+			return
+		}
+		var args []glua.LValue
+		if build != nil {
+			args = build(vm.L)
+		}
+		values, err := vm.call(ctx, fn, args...)
+		result <- callResult{values: values, err: err}
+	}
+	select {
+	case vm.jobs <- job:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-vm.done:
+		return nil, ErrVMClosed
+	}
+	select {
+	case reply := <-result:
+		return reply.values, reply.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-vm.done:
+		return nil, ErrVMClosed
+	}
+}
+
+// HasMethod reports whether a Lua table defines a method. The lookup runs on
+// the VM dispatcher so it cannot race with other Lua work.
+func (vm *VM) HasMethod(ctx context.Context, table *glua.LTable, name string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result := make(chan bool, 1)
+	job := func() { result <- table.RawGetString(name) != glua.LNil }
+	select {
+	case vm.jobs <- job:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-vm.done:
+		return false, ErrVMClosed
+	}
+	select {
+	case exists := <-result:
+		return exists, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-vm.done:
+		return false, ErrVMClosed
 	}
 }
 

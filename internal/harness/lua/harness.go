@@ -34,8 +34,9 @@ func (f *Factory) Create(spec harness.Spec) (harness.Harness, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	vm := f.registration.VM
-	L := vm.L
-	values, err := vm.Call(ctx, f.registration.Factory, specToLua(L, spec))
+	values, err := vm.CallBuilder(ctx, f.registration.Factory, func(state *glua.LState) []glua.LValue {
+		return []glua.LValue{specToLua(state, spec)}
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +66,17 @@ func (f *Factory) Create(spec harness.Spec) (harness.Harness, error) {
 		caps, err = parseCapabilities(table)
 		if err != nil {
 			return nil, fmt.Errorf("harness %q: %w", name, err)
+		}
+	}
+	if caps.Sessions {
+		for _, method := range []string{"list_sessions", "resume_session", "delete_session"} {
+			exists, err := vm.HasMethod(ctx, instance, method)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				return nil, fmt.Errorf("harness %q: sessions capability requires %s()", name, method)
+			}
 		}
 	}
 	return &Adapter{
@@ -103,6 +115,33 @@ func (a *Adapter) Capabilities() harness.Capabilities {
 	return a.caps
 }
 
+// ListSessions implements harness.SessionManager through list_sessions().
+func (a *Adapter) ListSessions(ctx context.Context) ([]harness.SessionRef, error) {
+	values, err := a.callRequired(ctx, "list_sessions", nil)
+	if err != nil {
+		return nil, err
+	}
+	return parseSessionList(values)
+}
+
+// ResumeSession implements harness.SessionManager through resume_session().
+func (a *Adapter) ResumeSession(ctx context.Context, ref harness.SessionRef) error {
+	_, err := a.callRequired(ctx, "resume_session", func(L *glua.LState) []glua.LValue {
+		return []glua.LValue{sessionToLua(L, ref)}
+	})
+	return err
+}
+
+// DeleteSession implements harness.SessionManager through delete_session().
+func (a *Adapter) DeleteSession(ctx context.Context, ref harness.SessionRef) error {
+	_, err := a.callRequired(ctx, "delete_session", func(L *glua.LState) []glua.LValue {
+		return []glua.LValue{sessionToLua(L, ref)}
+	})
+	return err
+}
+
+var _ harness.SessionManager = (*Adapter)(nil)
+
 // Start invokes start(req) and begins forwarding this task's events.
 func (a *Adapter) Start(ctx context.Context, req harness.StartRequest) (harness.SessionRef, error) {
 	a.mu.Lock()
@@ -120,7 +159,9 @@ func (a *Adapter) Start(ctx context.Context, req harness.StartRequest) (harness.
 	a.mu.Unlock()
 	go a.forward(sub, req.TaskID)
 
-	values, err := a.callRequired(ctx, "start", startRequestToLua(a.vm.L, req))
+	values, err := a.callRequired(ctx, "start", func(L *glua.LState) []glua.LValue {
+		return []glua.LValue{startRequestToLua(L, req)}
+	})
 	if err != nil {
 		sub.Cancel()
 		return harness.SessionRef{}, err
@@ -130,13 +171,17 @@ func (a *Adapter) Start(ctx context.Context, req harness.StartRequest) (harness.
 
 // Send invokes send(session, message).
 func (a *Adapter) Send(ctx context.Context, session harness.SessionRef, msg message.Message) error {
-	_, err := a.callRequired(ctx, "send", sessionToLua(a.vm.L, session), messageToLua(a.vm.L, msg))
+	_, err := a.callRequired(ctx, "send", func(L *glua.LState) []glua.LValue {
+		return []glua.LValue{sessionToLua(L, session), messageToLua(L, msg)}
+	})
 	return err
 }
 
 // Stop invokes stop(session).
 func (a *Adapter) Stop(ctx context.Context, session harness.SessionRef) error {
-	_, err := a.callRequired(ctx, "stop", sessionToLua(a.vm.L, session))
+	_, err := a.callRequired(ctx, "stop", func(L *glua.LState) []glua.LValue {
+		return []glua.LValue{sessionToLua(L, session)}
+	})
 	return err
 }
 
@@ -204,31 +249,28 @@ func (a *Adapter) forward(sub *event.Subscription, taskID core.ID) {
 	}
 }
 
-func (a *Adapter) callRequired(ctx context.Context, method string, args ...glua.LValue) ([]glua.LValue, error) {
+func (a *Adapter) callRequired(ctx context.Context, method string, build func(*glua.LState) []glua.LValue) ([]glua.LValue, error) {
 	a.mu.Lock()
 	closed := a.closed
 	a.mu.Unlock()
 	if closed {
 		return nil, harness.ErrClosed
 	}
-	fn := a.instance.RawGetString(method)
-	if fn == glua.LNil {
-		return nil, fmt.Errorf("lua harness %q: missing %s()", a.name, method)
-	}
-	return a.vm.Call(ctx, fn, args...)
+	return a.vm.CallFieldBuilder(ctx, a.instance, method, build)
 }
 
 func callOptional(ctx context.Context, vm *extension.VM, instance *glua.LTable, method string) ([]glua.LValue, error) {
-	fn := instance.RawGetString(method)
-	if fn == glua.LNil {
+	values, err := vm.CallFieldBuilder(ctx, instance, method, nil)
+	if errors.Is(err, extension.ErrNoMethod) {
 		return nil, nil
 	}
-	return vm.Call(ctx, fn)
+	return values, err
 }
 
 func parseCapabilities(table *glua.LTable) (harness.Capabilities, error) {
 	allowed := map[string]*bool{
 		"sessions":       nil,
+		"streaming":      nil,
 		"tools":          nil,
 		"interrupt":      nil,
 		"managed_models": nil,
@@ -264,6 +306,9 @@ func parseCapabilities(table *glua.LTable) (harness.Capabilities, error) {
 	if caps.Sessions, err = parse("sessions"); err != nil {
 		return caps, err
 	}
+	if caps.Streaming, err = parse("streaming"); err != nil {
+		return caps, err
+	}
 	if caps.Tools, err = parse("tools"); err != nil {
 		return caps, err
 	}
@@ -292,6 +337,25 @@ func parseSessionRef(values []glua.LValue) (harness.SessionRef, error) {
 		return harness.SessionRef{}, errors.New("lua harness: session table requires an id string")
 	}
 	return harness.SessionRef{ID: string(id)}, nil
+}
+
+func parseSessionList(values []glua.LValue) ([]harness.SessionRef, error) {
+	if len(values) == 0 || values[0] == glua.LNil {
+		return nil, nil
+	}
+	list, ok := values[0].(*glua.LTable)
+	if !ok {
+		return nil, errors.New("lua harness: list_sessions() must return a table")
+	}
+	refs := make([]harness.SessionRef, 0, list.Len())
+	for i := 1; i <= list.Len(); i++ {
+		ref, err := parseSessionRef([]glua.LValue{list.RawGetInt(i)})
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, nil
 }
 
 func specToLua(L *glua.LState, spec harness.Spec) *glua.LTable {

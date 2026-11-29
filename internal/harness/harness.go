@@ -32,8 +32,9 @@ var (
 // of Harness itself and are not listed here.
 type Capabilities struct {
 	Sessions      bool // list/resume/delete sessions via SessionManager
+	Streaming     bool // incremental message updates are emitted
 	Tools         bool // tool start/complete events are expected
-	Interrupt     bool // in-flight messages can be interrupted
+	Interrupt     bool // in-flight messages can be interrupted (cancellation)
 	ManagedModels bool // harness owns model/provider selection
 }
 

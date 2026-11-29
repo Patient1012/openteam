@@ -361,6 +361,8 @@ func (vm *VM) eventAllowed(name string) bool {
 }
 
 var publishableEvents = map[string]event.Type{
+	"agent.started":     event.AgentStarted,
+	"agent.stopped":     event.AgentStopped,
 	"message.started":   event.MessageStarted,
 	"message.updated":   event.MessageUpdated,
 	"message.completed": event.MessageCompleted,
