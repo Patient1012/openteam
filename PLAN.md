@@ -145,7 +145,7 @@ autonomous agent planning is introduced.
   **Deps:** 2.1–2.5. **Accept:** clean checks and current docs; implementation
   commit `83bce2c` plus a docs-only follow-up.
 
-### Phase 3 — Configuration and Lua layer (in progress: final commit)
+### Phase 3 — Configuration and Lua layer (complete)
 
 Goal: agent definitions and harness configuration can be written in Lua using a
 small declarative DSL. The Lua environment is embedded, explicitly allow-listed,
@@ -169,9 +169,10 @@ Workflows and extension plugins are **not** part of this phase.
   cover an end-to-end app run from a Lua config. **Deps:** 3.2. **Accept:**
   app integration test runs the mock harness from Lua config; CLI smoke test
   with a Lua config prints `echo: hello`.
-- [~] 3.4 Update `ARCHITECTURE.md`, `DECISIONS.md`, `README.md`, and this plan;
+- [x] 3.4 Update `ARCHITECTURE.md`, `DECISIONS.md`, `README.md`, and this plan;
   run `go test ./...`, `go test -race ./...`, `go vet ./...`, and commit.
-  **Deps:** 3.1–3.3. **Accept:** clean checks and current docs.
+  **Deps:** 3.1–3.3. **Accept:** clean checks and current docs; implementation
+  commit `49e06d6` plus a docs-only follow-up.
 
 ### Phase 4 — Real harness adapters
 
@@ -229,5 +230,6 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   strict `config`/`harness`/`agent` DSL, extension-based loading, Lua example,
   and end-to-end app/CLI runs from Lua config. Fixed missing top-level Lua
   fields overwriting JSON-equivalent defaults. `go test ./...`,
-  `go test -race ./...`, and `go vet ./...` pass. Remaining: final commit for
-  3.4. Next session: Phase 4 (real harness adapter).
+  `go test -race ./...`, and `go vet ./...` pass. Commit `49e06d6` contains the
+  implementation; a docs-only follow-up marks 3.4 complete. No blockers. Next
+  session: read the three docs, then start Phase 4 (real harness adapter).
