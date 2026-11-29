@@ -5,13 +5,15 @@ agents. This repository contains the **Go core only**: process management, a
 universal harness interface, events, tasks, configuration, and persistence.
 The TUI is a client of this core and is intentionally not part of it.
 
-Status: **Phase 3 Lua configuration layer complete**. The core starts a mock
-harness as a headless subprocess, sends it a message, receives typed events,
-records the task result in SQLite, and shuts the process down cleanly. Clients
-can submit tasks asynchronously, run a bounded worker pool, delegate child
-tasks, recover pending tasks after a restart, and shut down deterministically.
-Configuration can be written in JSON or in a sandboxed Lua DSL. No Pi,
-OpenCode, provider, TUI, or extension system is included yet.
+Status: **Phase 4 OpenCode adapter implemented**. The core starts a harness as
+a headless subprocess, sends it a message, receives typed events, records the
+task result in SQLite, and shuts the process down cleanly. Clients can submit
+tasks asynchronously, run a bounded worker pool, delegate child tasks, recover
+pending tasks after a restart, and shut down deterministically. Configuration
+can be written in JSON or in a sandboxed Lua DSL, which selects a harness like
+a plugin. A real OpenCode adapter speaks ACP v1 over stdio and is verified
+against a mock ACP host; a live provider smoke test is still pending. No Pi
+adapter, TUI, or extension system is included yet.
 
 Repository: https://github.com/Patient1012/openteam
 
@@ -23,14 +25,17 @@ rationale.
 
 ```text
 cmd/openteam/              headless CLI client
-cmd/mockharness/           mock harness process for tests and demos
+cmd/mockharness/           mock linejson harness process for tests and demos
+cmd/mockacp/               mock ACP agent process for tests and demos
 internal/core/             agent definitions/instances, tasks, sessions, IDs
 internal/message/          harness-neutral message format
 internal/event/            typed events and in-process bus
 internal/harness/          universal interface, capabilities, registry
 internal/harness/mock/     in-process mock harness
 internal/harness/linejson/ newline-delimited JSON protocol adapter
-internal/harness/mockhost/ shared mock process protocol implementation
+internal/harness/mockhost/ shared linejson mock process implementation
+internal/harness/opencode/ OpenCode ACP v1 client adapter
+internal/harness/acphost/  shared mock ACP agent implementation
 internal/process/          local os/exec subprocess lifecycle
 internal/store/            persistence interface + SQLite implementation
 internal/config/           declarative JSON configuration and Lua DSL
@@ -133,6 +138,47 @@ context. Unknown fields or wrong types fail at load time rather than being
 silently ignored. Lua here is for trusted configuration data only; agent-authored
 scripts, workflows, and extensions are future phases.
 
+### OpenCode (ACP)
+
+A harness type is selected like a plugin in Lua or JSON; no core code changes
+are needed per harness. See [config.example.opencode.lua](config.example.opencode.lua)
+for a complete OpenCode entry:
+
+```lua
+harness("opencode", {
+    type = "opencode",
+    command = "opencode",
+    args = {"acp"},
+    dir = "/absolute/path/to/workspace",
+    options = {
+        model = "anthropic/claude-sonnet-5-5",
+        permission = "allow_once",
+    },
+})
+```
+
+The adapter runs `opencode acp`, negotiates ACP v1, creates a session in the
+absolute `dir`, streams `session/update` notifications into typed core events,
+and completes the task when `session/prompt` returns `stopReason: "end_turn"`.
+OpenCode supplies its own model/provider credentials and project config; sign
+in with `opencode auth login` before using a real provider. Agent instructions
+are sent as assistant-audience prompt context because OpenCode does not
+advertise the ACP `systemPrompt` capability.
+
+Harness options:
+
+| Option | Values | Meaning |
+| --- | --- | --- |
+| `model` | `provider/model` | Sent as the ACP `model` config option; omit to use OpenCode's default. |
+| `permission` | `allow_once` (default), `allow_always`, `deny`, `cancelled` | Headless answer to OpenCode's tool permission requests. `allow_once` is the safe default for unattended runs. |
+| `cwd` | absolute path | Alternative to `dir` for the ACP session directory. |
+| `tools`, `interrupt`, `managed_models` | `true`/`false` | Capability hints. Session management is not available: `sessions` is always reported false because `harness.SessionManager` is not implemented over ACP yet. |
+
+Tool calls become `tool.started`/`tool.completed`, streamed agent text becomes
+`message.updated`, and the final aggregated text is the task result. Agent
+requests the headless core cannot serve are answered with a JSON-RPC
+method-not-found error instead of hanging.
+
 ## Testing
 
 ```sh
@@ -141,14 +187,16 @@ go test -race ./...
 go vet ./...
 ```
 
-The end-to-end test in `internal/app` uses the test-binary helper-process
-pattern to start the mock host, then verifies emitted events, the persisted
-`"echo: hello"` result, the stopped instance, and clean shutdown.
+The end-to-end tests use the test-binary helper-process pattern. `internal/app`
+verifies the linejson mock and the OpenCode ACP adapter through the full app:
+typed events, persisted `"echo: hello"` results, the stopped instance, and
+clean shutdown. ACP protocol fixtures come from `internal/harness/acphost`,
+shared with `cmd/mockacp`; no live provider credentials are needed for tests.
 
 ## Roadmap
 
 1. Phase 1 — foundation and vertical slice (complete).
 2. Phase 2 — async task pump, delegation, cancellation (complete).
 3. Phase 3 — Lua configuration and sandbox (complete).
-4. Phase 4 — one real harness adapter (Pi or OpenCode).
+4. Phase 4 — OpenCode ACP adapter (implemented; live smoke test pending), then Pi.
 5. Phase 5 — remote execution and out-of-process extensions.

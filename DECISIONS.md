@@ -294,3 +294,62 @@ append a new entry with the date and link it to the superseded entry.
 - **Reason:** Go import paths should resolve to the canonical public location.
 - **Consequence:** Downstream users import `github.com/Patient1012/openteam/...`.
   A full test run verifies import consistency before pushing.
+
+## 2026-11-29 — D023: OpenCode integration uses ACP, not the HTTP API
+
+- **Context:** Phase 4 needs the first real harness. OpenCode exposes both an
+  HTTP API and an Agent Client Protocol stdio server (`opencode acp`).
+- **Decision:** Implement ACP v1 in `internal/harness/opencode` behind the
+  existing `harness.Harness` interface. Do not add an HTTP client or share a
+  background service.
+- **Alternatives:** Drive `opencode run` with text output; use the HTTP API;
+  start Pi first.
+- **Reason:** ACP is a structured, session-oriented protocol with streaming
+  updates and cancels. It fits the lifecycle contract and keeps the adapter
+  process-local like the existing linejson adapter.
+- **Consequence:** The adapter validates ACP version 1, treats `end_turn` and
+  `max_tokens` as successful stop reasons, and fails other stop reasons.
+
+## 2026-11-29 — D024: Headless permission policy answers ACP requests locally
+
+- **Context:** OpenCode sends `session/request_permission` during tool calls.
+  The Go core has no UI, so leaving the request unanswered would hang tasks.
+- **Decision:** Answer permission requests from a harness option:
+  `allow_once` (default), `allow_always`, `deny`, or `cancelled`. Unknown values
+  fail at adapter construction. Cancelling a turn answers pending requests
+  with the ACP `cancelled` outcome.
+- **Alternatives:** Advertise elicitation and implement a mock UI; deny all
+  tools; ignore the request.
+- **Reason:** A small explicit policy keeps unattended runs deterministic and
+  makes the security trade-off visible in config rather than hidden in code.
+- **Consequence:** `allow_once` permits tool execution for one operation; users
+  who want stricter runs must set `deny`.
+
+## 2026-11-29 — D025: Harness plugins are selected by the Lua DSL
+
+- **Context:** The maintainer described harnesses as plugin-like units, and
+  Phase 3 already provides a sandboxed Lua config DSL.
+- **Decision:** Keep harness adapters in Go behind the registry. A Lua
+  `harness("name", {type = "opencode", ...})` block is the declarative plugin
+  entry point; no Lua-defined adapter behavior or OpenCode-side plugin is added
+  in this phase.
+- **Alternatives:** Add a Lua plugin runtime for adapter hooks; write an
+  OpenCode plugin exposing custom RPC methods.
+- **Reason:** The existing allow-listed DSL already validates fields and types,
+  and a Go adapter keeps protocol handling testable inside the core boundary.
+- **Consequence:** Adding a new harness still requires a registered Go factory,
+  but selecting and configuring it stays a config-only change.
+
+## 2026-11-29 — D026: ACP fixtures come from a mock agent, not a live provider
+
+- **Context:** Phase 4 protocol tests must be deterministic and must not need
+  credentials or network access.
+- **Decision:** Share `internal/harness/acphost` between adapter tests,
+  app-level tests, and `cmd/mockacp`. Record representative JSON-RPC frames as
+  mock behavior instead of calling a live OpenCode provider in CI.
+- **Alternatives:** Require a signed-in provider for integration tests; record
+  real transcripts and replay them without a mock implementation.
+- **Reason:** Protocol-level assertions are about the adapter, not model
+  quality or provider availability.
+- **Consequence:** A live OpenCode smoke test remains a manual verification
+  step before Phase 4 is declared fully complete.

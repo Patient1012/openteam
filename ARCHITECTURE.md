@@ -108,6 +108,21 @@ per line, over stdin/stdout; stderr is logged separately. Protocol framing,
 timeouts, and native event translation live here and nowhere else. The mock
 host uses the same wire format.
 
+### `internal/harness/opencode`, `internal/harness/acphost`, `cmd/mockacp`
+
+Phase 4 adds a real harness client for OpenCode. `opencode` speaks ACP v1 as
+newline-delimited JSON-RPC over the stdin/stdout of `opencode acp`. It owns one
+process and one ACP session, correlates requests by JSON-RPC ID, answers
+agent-to-client permission requests with a headless policy, and translates ACP
+`session/update` notifications into the existing typed events. It deliberately
+does not advertise client filesystems, terminals, or elicitation because the
+core has no UI for them.
+
+`acphost` is a small mock ACP agent shared by adapter tests, app integration
+tests, and `cmd/mockacp`. It produces protocol fixtures (streamed message
+chunks, tool calls, permission requests, stop reasons) without a provider or
+network access. It is test infrastructure, not a product harness.
+
 ### `internal/store`
 
 `store.Store` is the persistence boundary. The SQLite implementation
@@ -186,6 +201,27 @@ Additive changes: `Task.ParentID`, `task.queued`/`task.delegated`, and
 `store.ListQueuedTasks`. The SQLite schema is migrated in place so Phase 1
 databases continue to open. `App.Run` remains the synchronous single-task API;
 `App.Serve` starts the async worker loop.
+
+#### Phase 4 OpenCode adapter
+
+The app registry gains an `opencode` factory; a Lua `harness("name", {type =
+"opencode", ...})` block selects it as a plugin-like unit with no core code
+changes. `opencode.New` validates the command, absolute working directory,
+model option, and headless permission policy before a process starts.
+Capabilities are reported conservatively: tools, interrupts, and managed models
+are on by default, while `Sessions` stays false until `harness.SessionManager`
+is implemented over ACP list/load/delete methods.
+
+The adapter completes a task only on the `session/prompt` response, using
+`stopReason` to decide success. Streamed `agent_message_chunk` text is
+aggregated into the task result; tool updates are forwarded as observations.
+Permission requests are answered from config (`allow_once` by default) so an
+unattended run cannot hang. Session `close` is called when OpenCode advertises
+it, then the process is stopped and the event channel closed. When an agent
+does not advertise ACP `systemPrompt` support (as OpenCode currently does not),
+its instructions are sent as assistant-audience context blocks with each prompt
+instead of being silently dropped. No remote runner or out-of-process extension
+is involved.
 
 ## Concurrency and lifecycle
 

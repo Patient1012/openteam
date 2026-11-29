@@ -174,12 +174,34 @@ Workflows and extension plugins are **not** part of this phase.
   **Deps:** 3.1–3.3. **Accept:** clean checks and current docs; implementation
   commit `49e06d6` plus a docs-only follow-up.
 
-### Phase 4 — Real harness adapters
+### Phase 4 — Real harness adapters (current: OpenCode first)
 
-- One real harness (OpenCode or Pi) behind the universal interface after the
-  core lifecycle is stable. Capability detection and session operations only
-  where the harness supports them.
-- Tests: protocol-level fixtures recorded from that harness; lifecycle tests.
+Goal: one real harness behind the universal interface, selected as a
+plugin-like unit from Lua/JSON config, with honest capability reporting and
+deterministic protocol tests. No provider credentials in CI.
+
+- [x] 4.1 Implement `internal/harness/opencode`: ACP v1 JSON-RPC client over
+  `opencode acp` stdio, version negotiation, `session/new`, `session/prompt`,
+  `session/cancel`, optional `session/close`, typed event translation, and
+  permission-request answers from config. **Deps:** Phase 3. **Accept:** adapter
+  tests negotiate ACP, stream message/tool events, respect permission policy,
+  fail on bad version/stop reason, and close cleanly.
+- [x] 4.2 Register the `opencode` factory in `internal/app` and document the
+  Lua-selected plugin entry point (`config.example.opencode.lua`). **Deps:**
+  4.1. **Accept:** a Lua-style harness config runs the app end to end against a
+  mock ACP host; invalid adapter options fail at construction.
+- [x] 4.3 Add `internal/harness/acphost` and `cmd/mockacp` for protocol
+  fixtures used by adapter and app tests. **Deps:** 4.1. **Accept:** tests
+  assert session persistence, event translation, and no agent errors without
+  network access or credentials.
+- [ ] 4.4 Run one live OpenCode smoke test with signed-in provider credentials
+  and confirm event/result/shutdown behavior. **Deps:** 4.3. **Accept:** CLI run
+  from `config.example.opencode.lua` completes a real prompt; record any
+  protocol differences.
+- [x] 4.5 Update `ARCHITECTURE.md`, `DECISIONS.md`, `README.md`, and this plan;
+  run `go test ./...`, `go test -race ./...`, `go vet ./...`, and commit.
+  **Deps:** 4.1–4.3. **Accept:** clean checks and current docs.
+- Pi is deliberately deferred until the OpenCode path is live-verified.
 
 ### Phase 5 — Extensions and remote execution
 
@@ -236,4 +258,15 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
 - 2026-11-29: Created the public GitHub remote
   `https://github.com/Patient1012/openteam` with `gh` and changed the Go module
   path from `github.com/noah/openteam` to `github.com/Patient1012/openteam`
-  (D022). Next step: verify and push all local commits.
+  (D022). Verified with `go build ./...`, `go test ./...`, `go test -race ./...`,
+  and `go vet ./...`; local `master` matches `origin/master` at `b460caf`, so
+  all commits are pushed.
+- 2026-11-29: Started Phase 4 with the OpenCode ACP adapter (D023–D026).
+  Added `internal/harness/opencode`, `internal/harness/acphost`, `cmd/mockacp`,
+  the `opencode` registry factory, and Lua example config. Adapter and app tests
+  cover negotiation, streamed events, permission policy, persistence, bad ACP
+  version, bad stop reason, and clean shutdown. `go test ./...`,
+  `go test -race ./...`, and `go vet ./...` pass. A CLI smoke run from
+  `config.example.opencode.lua` with `cmd/mockacp` printed
+  `task ...: completed` and `echo: hello`. Next step: 4.4 live OpenCode smoke
+  test with provider credentials; then Pi.
