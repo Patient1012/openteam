@@ -260,6 +260,14 @@ Lua harnesses meet at one registry.
   a config-only DSL; `go test ./...`, `go test -race ./...`, `go vet ./...`, and
   `git diff --check` pass.
 
+- [x] 5.8 Port the OpenCode ACP client into the shipped `extensions/opencode`
+  Lua extension, removing `internal/harness/opencode`. Keep the Go core as the
+  universal interface, process boundary, and event bus; preserve adapter
+  coverage through app-level tests (streaming events, permissions, bad version,
+  bad stop reason, cancellation, and clean shutdown). **Deps:** 5.1–5.6, 4.8.
+  **Accept:** the mock ACP host completes tasks through the Lua extension, all
+  checks pass, and docs describe Lua-owned ACP framing.
+
 Remote execution and out-of-process extension protocols remain future work;
 this phase keeps extension code inside the app's sandboxed Lua runtime.
 
@@ -344,3 +352,13 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   `go vet ./...`, and `git diff --check` pass, including an end-to-end task run
   through a Lua-defined harness. Live provider smoke tests 4.4/4.9 remain
   pending because they need signed-in credentials.
+- 2026-11-30: Ported the OpenCode ACP client from Go into the shipped
+  `extensions/opencode` Lua extension (D034). The coordinator now avoids event
+  feedback loops between extension publications and harness forwarding, and
+  process handles expose non-blocking close/cancel to extensions. Restored
+  app-level coverage for streamed events, all permission policies, invalid
+  options, bad protocol version, bad stop reason, and cancellation against a
+  slow mock ACP host. `go test ./...`, `go test -race ./...`, `go vet ./...`,
+  and `git diff --check` pass. A CLI smoke run from a temporary Lua config with
+  `cmd/mockacp` printed `task ...: completed` and `echo: hello`. Live provider
+  smoke tests 4.4/4.9 remain blocked by missing provider credentials.

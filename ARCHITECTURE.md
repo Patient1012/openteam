@@ -113,15 +113,17 @@ per line, over stdin/stdout; stderr is logged separately. Protocol framing,
 timeouts, and native event translation live here and nowhere else. The mock
 host uses the same wire format.
 
-### `internal/harness/opencode`, `internal/harness/acphost`, `cmd/mockacp`
+### `extensions/opencode`, `internal/harness/acphost`, `cmd/mockacp`
 
-Phase 4 adds a real harness client for OpenCode. `opencode` speaks ACP v1 as
-newline-delimited JSON-RPC over the stdin/stdout of `opencode acp`. It owns one
-process and one ACP session, correlates requests by JSON-RPC ID, answers
-agent-to-client permission requests with a headless policy, and translates ACP
-`session/update` notifications into the existing typed events. It deliberately
-does not advertise client filesystems, terminals, or elicitation because the
-core has no UI for them.
+OpenCode speaks ACP v1 as newline-delimited JSON-RPC over the stdin/stdout of
+`opencode acp`. The shipped Lua extension owns the full state machine: it
+launches one process through `opent.process.spawn`, correlates requests by
+JSON-RPC ID, negotiates protocol version 1, creates a session, answers
+agent-to-client permission requests with a headless policy, translates
+`session/update` notifications into typed events, and completes the task from
+the `session/prompt` result. It deliberately does not advertise client
+filesystems, terminals, or elicitation because the core has no UI for them.
+Go supplies only the universal harness interface, process API, and event bus.
 
 `acphost` is a small mock ACP agent shared by adapter tests, app integration
 tests, and `cmd/mockacp`. It produces protocol fixtures (streamed message
@@ -250,15 +252,16 @@ databases continue to open. `App.Run` remains the synchronous single-task API;
 
 #### Phase 4 real adapters
 
-The app registry gains an `opencode` factory; a Lua `harness("name", {type =
-"opencode", ...})` block selects it as a plugin-like unit with no core code
-changes. `opencode.New` validates the command, absolute working directory,
-model option, and headless permission policy before a process starts.
-Capabilities are reported conservatively: tools, interrupts, and managed models
-are on by default, while `Sessions` stays false until `harness.SessionManager`
-is implemented over ACP list/load/delete methods.
+Phase 4 originally registered an `opencode` Go factory; the plugin-style Lua
+`harness("name", {type = "opencode", ...})` block still selects the harness with
+no per-agent core code changes. Its Lua factory now validates the headless
+permission policy while the config loader validates the command and absolute
+working directory before a process starts. Capabilities are reported
+conservatively: tools, interrupts, and managed models are on by default, while
+`Sessions` stays false until `harness.SessionManager` is implemented over ACP
+list/load/delete methods.
 
-The adapter completes a task only on the `session/prompt` response, using
+The Lua harness completes a task only on the `session/prompt` response, using
 `stopReason` to decide success. Streamed `agent_message_chunk` text is
 aggregated into the task result; tool updates are forwarded as observations.
 Permission requests are answered from config (`allow_once` by default) so an
@@ -285,8 +288,9 @@ Phase 5 changes the role of Lua from config DSL to extension language. Go keeps
 the harness interface, coordinator, event bus, and process boundary; Lua owns
 global config, harness config, agent/team definitions, extension registration,
 adapter behavior, tools, and workflows. Built-in Go harnesses (`linejson`,
-`mock`, `opencode`, `pi`) remain native implementations and are registered in
-the same registry as Lua harness factories. A Lua harness is not a wrapper
+`mock`, `pi`) remain native implementations and are registered in the same
+registry as Lua harness factories; the OpenCode ACP client is now a shipped Lua
+extension rather than a Go adapter. A Lua harness is not a wrapper
 around a subprocess output parser: it receives the same spec, start request,
 messages, and session references as a Go adapter and publishes the same typed
 events.

@@ -533,18 +533,28 @@ func (vm *VM) apiProcessSpawn(L *glua.LState) int {
 func processHandle(L *glua.LState, child *process.Process) *glua.LTable {
 	methods := L.NewTable()
 	methods.RawSetString("write", L.NewFunction(func(L *glua.LState) int {
-		line, err := luaArgString(L, 1, "process.write")
+		index := 1
+		if _, ok := L.Get(1).(*glua.LTable); ok {
+			index = 2 // called with colon syntax; the handle is argument one
+		}
+		line, err := luaArgString(L, index, "process.write")
 		if err != nil {
 			L.RaiseError("%s", err.Error())
 			return 0
 		}
 		return luaResult(L, child.WriteLine(line))
 	}))
+	// close and cancel return immediately; waiting for a child belongs off the
+	// extension VM dispatcher so one harness cannot stall its neighbours.
 	methods.RawSetString("close", L.NewFunction(func(L *glua.LState) int {
-		return luaResult(L, child.Stop(time.Second))
+		go func() { _ = child.Stop(time.Second) }()
+		L.Push(glua.LTrue)
+		return 1
 	}))
 	methods.RawSetString("cancel", L.NewFunction(func(L *glua.LState) int {
-		return luaResult(L, child.Kill())
+		go func() { _ = child.Kill() }()
+		L.Push(glua.LTrue)
+		return 1
 	}))
 	methods.RawSetString("pid", L.NewFunction(func(L *glua.LState) int {
 		L.Push(glua.LNumber(child.PID()))

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,75 @@ func TestMain(m *testing.M) {
 		return
 	}
 	os.Exit(m.Run())
+}
+
+// luaOpenCodeExtension copies the shipped Lua integration into a temp dir and
+// grants it the test helper command and workspace path from the manifest.
+func luaOpenCodeExtension(t *testing.T, workspace string) config.ExtensionConfig {
+	t.Helper()
+	source := filepath.Join("..", "..", "extensions", "opencode")
+	dir := filepath.Join(t.TempDir(), "opencode")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir opencode extension: %v", err)
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		t.Fatalf("read opencode extension: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Name() == "manifest.lua" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(source, entry.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, entry.Name()), data, 0o600); err != nil {
+			t.Fatalf("write %s: %v", entry.Name(), err)
+		}
+	}
+	manifest := fmt.Sprintf(`
+extension {
+    name = "opencode",
+    permissions = {
+        modules = {"acp"},
+        commands = {%q},
+        paths = {%q},
+        events = {"agent.*", "message.*", "tool.*"},
+    },
+}
+`, os.Args[0], workspace)
+	if err := os.WriteFile(filepath.Join(dir, "manifest.lua"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	return config.ExtensionConfig{Name: "opencode", Path: dir}
+}
+
+// openCodeTestConfig builds a config whose OpenCode harness is the shipped Lua
+// extension and whose mock ACP host is this test binary.
+func openCodeTestConfig(t *testing.T, options map[string]string, env ...string) *config.Config {
+	t.Helper()
+	workspace := t.TempDir()
+	cfg := config.Default()
+	cfg.DatabasePath = filepath.Join(t.TempDir(), "openteam.db")
+	cfg.DefaultHarness = "opencode"
+	cfg.Extensions = []config.ExtensionConfig{luaOpenCodeExtension(t, workspace)}
+	cfg.Harnesses["opencode"] = config.HarnessConfig{
+		Type:    "opencode",
+		Command: os.Args[0],
+		Env:     append([]string{"OPENTEAM_APP_HELPER=acp"}, env...),
+		Dir:     workspace,
+		Options: options,
+	}
+	cfg.Agents["assistant"] = core.AgentDefinition{
+		Name:         "assistant",
+		Harness:      "opencode",
+		Instructions: "You are a helpful test agent.",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate test config: %v", err)
+	}
+	return cfg
 }
 
 func testConfig(t *testing.T) *config.Config {
@@ -118,29 +188,12 @@ drain:
 	}
 }
 
-// TestOpenCodeEndToEnd proves the real ACP adapter works through the app: a
+// TestOpenCodeEndToEnd proves the Lua ACP harness works through the app: a
 // mock ACP agent negotiates, streams a response, and shuts down with the task.
 func TestOpenCodeEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cfg := config.Default()
-	cfg.DatabasePath = filepath.Join(t.TempDir(), "openteam.db")
-	cfg.DefaultHarness = "opencode"
-	cfg.Harnesses["opencode"] = config.HarnessConfig{
-		Type:    "opencode",
-		Command: os.Args[0],
-		Env:     []string{"OPENTEAM_APP_HELPER=acp"},
-		Dir:     t.TempDir(),
-		Options: map[string]string{"permission": "allow_once"},
-	}
-	cfg.Agents["assistant"] = core.AgentDefinition{
-		Name:         "assistant",
-		Harness:      "opencode",
-		Instructions: "You are a helpful test agent.",
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("validate test config: %v", err)
-	}
+	cfg := openCodeTestConfig(t, map[string]string{"permission": "allow_once"})
 
 	a, err := app.New(cfg)
 	if err != nil {
@@ -170,6 +223,7 @@ drain:
 	}
 	for _, typ := range []event.Type{
 		event.TaskAssigned, event.AgentStarted, event.MessageStarted,
+		event.MessageUpdated, event.ToolStarted, event.ToolCompleted,
 		event.MessageCompleted, event.TaskCompleted, event.AgentStopped,
 	} {
 		if counts[typ] == 0 {
@@ -185,8 +239,136 @@ drain:
 		t.Fatalf("get instance: %v", err)
 	}
 	sessions, err := a.Store.ListSessions(ctx, inst.ID)
-	if err != nil || len(sessions) != 1 || sessions[0].ExternalRef != "ses_mock" {
+	if err != nil || len(sessions) != 1 || sessions[0].ExternalRef == "" {
 		t.Fatalf("ACP session not persisted: %+v err=%v", sessions, err)
+	}
+}
+
+func TestOpenCodePermissionPolicies(t *testing.T) {
+	for _, tc := range []struct {
+		permission string
+		want       string
+	}{
+		{"allow_once", "echo: hello"},
+		{"allow_always", "echo: hello"},
+		{"deny", "denied: hello"},
+		{"cancelled", "denied: hello"},
+	} {
+		t.Run(tc.permission, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			a, err := app.New(openCodeTestConfig(t, map[string]string{"permission": tc.permission}))
+			if err != nil {
+				t.Fatalf("new app: %v", err)
+			}
+			defer func() { _ = a.Close() }()
+
+			task, err := a.Run(ctx, "assistant", "hello")
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if task.State != core.TaskCompleted || task.Result != tc.want {
+				t.Fatalf("permission %q: got %+v, want %q", tc.permission, task, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenCodeInvalidPermissionOption(t *testing.T) {
+	a, err := app.New(openCodeTestConfig(t, map[string]string{"permission": "maybe"}))
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+
+	if _, err := a.Run(context.Background(), "assistant", "hello"); err == nil ||
+		!strings.Contains(err.Error(), "unknown permission option") {
+		t.Fatalf("expected an invalid permission error, got %v", err)
+	}
+}
+
+func TestOpenCodeProtocolFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     string
+		message string
+	}{
+		{"bad version", "OPENTEAM_ACP_BAD_VERSION=1", "unsupported ACP version"},
+		{"bad stop", "OPENTEAM_ACP_BAD_STOP=1", `prompt stopped with "refusal"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			a, err := app.New(openCodeTestConfig(t, nil, tc.env))
+			if err != nil {
+				t.Fatalf("new app: %v", err)
+			}
+			defer func() { _ = a.Close() }()
+			sub := a.Bus.Subscribe(64)
+			defer sub.Cancel()
+
+			task, err := a.Run(ctx, "assistant", "hello")
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if task.State != core.TaskFailed {
+				t.Fatalf("task did not fail: %+v", task)
+			}
+			if got := waitForTaskFailedMessage(t, sub); !strings.Contains(got, tc.message) {
+				t.Fatalf("failure %q does not contain %q", got, tc.message)
+			}
+		})
+	}
+}
+
+// TestOpenCodeCancellation proves a slow ACP turn does not block shutdown: the
+// coordinator fails the task and stops the Lua harness even while the mock
+// agent is still working.
+func TestOpenCodeCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, err := app.New(openCodeTestConfig(t, nil, "OPENTEAM_ACP_SLOW=1"))
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+
+	done := make(chan *core.Task, 1)
+	go func() {
+		task, _ := a.Run(ctx, "assistant", "hello")
+		done <- task
+	}()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case task := <-done:
+		if task == nil || task.State != core.TaskFailed {
+			t.Fatalf("cancelled task did not fail: %+v", task)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+}
+
+func waitForTaskFailedMessage(t *testing.T, sub *event.Subscription) string {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case e := <-sub.C():
+			if e.Type != event.TaskFailed {
+				continue
+			}
+			payload, ok := e.Payload.(event.ErrorPayload)
+			if !ok {
+				t.Fatalf("unexpected task.failed payload %T", e.Payload)
+			}
+			return payload.Message
+		case <-deadline:
+			t.Fatal("no task.failed event")
+			return ""
+		}
 	}
 }
 

@@ -260,6 +260,7 @@ func (vm *VM) Publish(e event.Event) error {
 	if vm.bus == nil {
 		return nil
 	}
+	e.OnBus = true
 	return vm.bus.Publish(vm.ctx, e)
 }
 

@@ -7,8 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-
-	"github.com/Patient1012/openteam/internal/harness/opencode"
+	"time"
 )
 
 // Main runs the ACP protocol loop until stdin closes.
@@ -20,7 +19,7 @@ func Main() {
 		if err != nil {
 			return
 		}
-		msg, err := opencode.Decode(line)
+		msg, err := decode(line)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "mockacp:", err)
 			continue
@@ -37,7 +36,7 @@ func Main() {
 		case msg.Method == "session/prompt":
 			agent.prompt(reader, msg)
 		case msg.Method == "session/close":
-			writeResult(msg.ID, json.RawMessage("{}"))
+			writeResult(msg.ID, params(struct{}{}))
 			return
 		default:
 			writeError(msg.ID, -32601, "unknown method "+msg.Method)
@@ -54,6 +53,7 @@ type host struct {
 	badVersion   bool
 	badStop      bool
 	noPermission bool
+	slow         bool
 }
 
 func newHost() *host {
@@ -62,15 +62,16 @@ func newHost() *host {
 		badVersion:   os.Getenv("OPENTEAM_ACP_BAD_VERSION") == "1",
 		badStop:      os.Getenv("OPENTEAM_ACP_BAD_STOP") == "1",
 		noPermission: os.Getenv("OPENTEAM_ACP_NO_PERMISSION") == "1",
+		slow:         os.Getenv("OPENTEAM_ACP_SLOW") == "1",
 	}
 }
 
-func (h *host) initialize(msg opencode.Message) {
-	version := opencode.ProtocolVersion
+func (h *host) initialize(msg message) {
+	version := protocolVersion
 	if h.badVersion {
 		version++
 	}
-	capabilities := opencode.AgentCapabilities{
+	capabilities := agentCapabilities{
 		LoadSession: true,
 		SessionCapabilities: map[string]json.RawMessage{
 			"close":        json.RawMessage("{}"),
@@ -80,46 +81,44 @@ func (h *host) initialize(msg opencode.Message) {
 			"systemPrompt": json.RawMessage("{}"),
 		},
 	}
-	writeResult(msg.ID, opencode.MustParams(opencode.InitResult{
+	writeResult(msg.ID, params(initResult{
 		ProtocolVersion:   version,
 		AgentCapabilities: capabilities,
-		AgentInfo:         &opencode.Implementation{Name: "mockacp", Version: "dev"},
+		AgentInfo:         &implementation{Name: "mockacp", Version: "dev"},
 	}))
 }
 
-func (h *host) newSession(msg opencode.Message) {
-	var params opencode.NewSessionParams
-	if err := json.Unmarshal(msg.Params, &params); err != nil {
+func (h *host) newSession(msg message) {
+	var sessionParams newSessionParams
+	if err := json.Unmarshal(msg.Params, &sessionParams); err != nil {
 		writeError(msg.ID, -32602, err.Error())
 		return
 	}
-	h.cwd = params.CWD
-	if params.SystemPrompt != nil {
-		h.system = opencode.TextFromContent(opencode.MustParams(params.SystemPrompt.Content))
+	h.cwd = sessionParams.CWD
+	if sessionParams.SystemPrompt != nil {
+		h.system = textFromContent(params(sessionParams.SystemPrompt.Content))
 	}
-	writeResult(msg.ID, opencode.MustParams(opencode.NewSessionResult{SessionID: h.sessionID}))
+	writeResult(msg.ID, params(newSessionResult{SessionID: h.sessionID}))
 }
 
-func (h *host) setConfigOption(msg opencode.Message) {
-	var params opencode.SetConfigOptionParams
-	if err := json.Unmarshal(msg.Params, &params); err != nil {
+func (h *host) setConfigOption(msg message) {
+	var configParams setConfigOptionParams
+	if err := json.Unmarshal(msg.Params, &configParams); err != nil {
 		writeError(msg.ID, -32602, err.Error())
 		return
 	}
-	h.model = params.Value
-	writeResult(msg.ID, opencode.MustParams(struct {
-		ConfigOptions []json.RawMessage `json:"configOptions"`
-	}{ConfigOptions: []json.RawMessage{}}))
+	h.model = configParams.Value
+	writeResult(msg.ID, params(map[string]any{"configOptions": []any{}}))
 }
 
-func (h *host) prompt(reader *bufio.Reader, msg opencode.Message) {
-	var params opencode.PromptParams
-	if err := json.Unmarshal(msg.Params, &params); err != nil {
+func (h *host) prompt(reader *bufio.Reader, msg message) {
+	var promptParams sessionPromptParams
+	if err := json.Unmarshal(msg.Params, &promptParams); err != nil {
 		writeError(msg.ID, -32602, err.Error())
 		return
 	}
 	text := ""
-	for _, block := range params.Prompt {
+	for _, block := range promptParams.Prompt {
 		if block.Type != "text" {
 			continue
 		}
@@ -136,8 +135,11 @@ func (h *host) prompt(reader *bufio.Reader, msg opencode.Message) {
 		}
 	}
 	response := "echo: " + text
+	if h.slow {
+		time.Sleep(2 * time.Second)
+	}
 
-	notify(opencode.SessionUpdate{
+	notify(sessionUpdate{
 		SessionUpdate: "tool_call",
 		ToolCallID:    "call_1",
 		Title:         "mock tool",
@@ -147,41 +149,40 @@ func (h *host) prompt(reader *bufio.Reader, msg opencode.Message) {
 
 	if !h.noPermission {
 		permissionID := json.RawMessage(`"perm_1"`)
-		request := opencode.Message{
+		request := message{
 			JSONRPC: "2.0",
 			ID:      permissionID,
 			Method:  "session/request_permission",
-			Params: opencode.MustParams(opencode.PermissionParams{
-				SessionID: h.sessionID,
-				Options: []opencode.PermissionOption{
+			Params: params(permissionParams{
+				Options: []permissionOption{
 					{OptionID: "once", Name: "Allow once", Kind: "allow_once"},
 					{OptionID: "always", Name: "Allow always", Kind: "allow_always"},
 					{OptionID: "reject", Name: "Reject", Kind: "reject_once"},
 				},
-				ToolCall: opencode.MustParams(map[string]any{"toolCallId": "call_1", "title": "mock tool"}),
 			}),
 		}
-		if err := opencode.Write(os.Stdout, request); err != nil {
+		if err := write(os.Stdout, request); err != nil {
 			return
 		}
 		selected := h.awaitPermission(reader, permissionID)
-		if selected == "reject" {
+		if selected != "once" && selected != "always" {
+			// A cancelled or rejected permission request cannot run the tool.
 			response = "denied: " + text
 		}
 	}
-	notify(opencode.SessionUpdate{
+	notify(sessionUpdate{
 		SessionUpdate: "agent_message_chunk",
 		MessageID:     "msg_1",
-		Content:       opencode.MustParams(opencode.ContentBlock{Type: "text", Text: response}),
+		Content:       params(contentBlock{Type: "text", Text: response}),
 	})
 
-	notify(opencode.SessionUpdate{
+	notify(sessionUpdate{
 		SessionUpdate: "tool_call_update",
 		ToolCallID:    "call_1",
 		Title:         "mock tool",
 		Status:        "completed",
-		Content: opencode.MustParams([]any{
-			map[string]any{"type": "content", "content": opencode.ContentBlock{Type: "text", Text: "done"}},
+		Content: params([]any{
+			map[string]any{"type": "content", "content": contentBlock{Type: "text", Text: "done"}},
 		}),
 	})
 
@@ -189,7 +190,7 @@ func (h *host) prompt(reader *bufio.Reader, msg opencode.Message) {
 	if h.badStop || h.cancelled {
 		stopReason = "refusal"
 	}
-	writeResult(msg.ID, opencode.MustParams(opencode.PromptResult{StopReason: stopReason}))
+	writeResult(msg.ID, params(map[string]any{"stopReason": stopReason}))
 }
 
 func (h *host) awaitPermission(reader *bufio.Reader, id json.RawMessage) string {
@@ -198,7 +199,7 @@ func (h *host) awaitPermission(reader *bufio.Reader, id json.RawMessage) string 
 		if err != nil {
 			return ""
 		}
-		msg, err := opencode.Decode(line)
+		msg, err := decode(line)
 		if err != nil {
 			continue
 		}
@@ -212,7 +213,7 @@ func (h *host) awaitPermission(reader *bufio.Reader, id json.RawMessage) string 
 		if msg.Error != nil {
 			return ""
 		}
-		var result opencode.PermissionResult
+		var result permissionResult
 		if err := json.Unmarshal(msg.Result, &result); err != nil {
 			return ""
 		}
@@ -220,30 +221,27 @@ func (h *host) awaitPermission(reader *bufio.Reader, id json.RawMessage) string 
 	}
 }
 
-func notify(item opencode.SessionUpdate) {
-	notice := opencode.SessionNotification{
-		SessionID: "ses_mock",
-		Update:    item,
-	}
-	_ = opencode.Write(os.Stdout, opencode.Message{
+func notify(item sessionUpdate) {
+	notice := sessionNotification{SessionID: "ses_mock", Update: item}
+	_ = write(os.Stdout, message{
 		JSONRPC: "2.0",
 		Method:  "session/update",
-		Params:  opencode.MustParams(notice),
+		Params:  params(notice),
 	})
 }
 
-func hasID(msg opencode.Message) bool {
+func hasID(msg message) bool {
 	return len(msg.ID) > 0 && string(msg.ID) != "null"
 }
 
 func writeResult(id json.RawMessage, result json.RawMessage) {
-	_ = opencode.Write(os.Stdout, opencode.Message{JSONRPC: "2.0", ID: id, Result: result})
+	_ = write(os.Stdout, message{JSONRPC: "2.0", ID: id, Result: result})
 }
 
-func writeError(id json.RawMessage, code int, message string) {
-	_ = opencode.Write(os.Stdout, opencode.Message{
+func writeError(id json.RawMessage, code int, messageText string) {
+	_ = write(os.Stdout, message{
 		JSONRPC: "2.0",
 		ID:      id,
-		Error:   &opencode.RPCError{Code: code, Message: message},
+		Error:   &rpcError{Code: code, Message: messageText},
 	})
 }

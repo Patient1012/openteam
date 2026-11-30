@@ -545,7 +545,10 @@ func (c *Coordinator) pump(ctx context.Context, events <-chan event.Event, agent
 				report(outcome{err: errors.New("harness event stream closed")})
 				return
 			}
-			c.publish(ctx, e)
+			e.FromHarness = true
+			if !e.OnBus {
+				c.publish(ctx, e)
+			}
 			if e.TaskID != taskID {
 				continue
 			}

@@ -471,3 +471,25 @@ append a new entry with the date and link it to the superseded entry.
   JSON) without exposing the host.
 - **Consequence:** Extension fixtures can spawn allow-listed helpers in tests;
   new integrations require an explicit manifest permission change.
+
+## 2026-11-30 — D034: OpenCode ACP framing lives in a shipped Lua extension
+
+- **Context:** Phase 5 established that Lua extensions can implement harnesses
+  behind the unchanged Go interface. `internal/harness/opencode` duplicated
+  logic the `opent.*` APIs already support, and its tests could not cover the
+  extension path.
+- **Decision:** Move ACP v1 negotiation, session setup, permission answers,
+  notification translation, prompt completion, and shutdown into
+  `extensions/opencode`. Register it from config with `extension("opencode",
+  ...)`, remove the Go adapter, and test behavior through `app.Run` against the
+  deterministic `acphost` fixture.
+- **Alternatives:** Keep the Go adapter and wrap it in Lua; maintain two ACP
+  implementations; let the coordinator special-case OpenCode.
+- **Reason:** One implementation behind one interface is easier to verify; the
+  extension path proves Lua can own a real protocol without weakening the
+  sandbox. Go retains lifecycle, event routing, and process privileges.
+- **Consequence:** Manifest permissions must name the harness command and ACP
+  workspace. Events published by an extension are stamped `OnBus` and not
+  republished by the coordinator; forwarded harness events are stamped
+  `FromHarness` so Lua subscribers do not see a feedback loop. This refines
+  D023/D025 without changing the ACP wire contract.

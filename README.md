@@ -37,7 +37,7 @@ internal/harness/          universal interface, capabilities, registry
 internal/harness/mock/     in-process mock harness
 internal/harness/linejson/ newline-delimited JSON protocol adapter
 internal/harness/mockhost/ shared linejson mock process implementation
-internal/harness/opencode/ OpenCode ACP v1 client adapter
+extensions/opencode/       Lua extension implementing the OpenCode ACP v1 client
 internal/harness/acphost/  shared mock ACP agent implementation
 internal/harness/pi/       Pi RPC JSONL client adapter
 internal/harness/pihost/   shared mock Pi RPC agent implementation
@@ -117,9 +117,10 @@ agent("assistant", {
 ```
 
 `harnesses` entries are named configurations used by agents. `type` selects a
-registered Go factory (`linejson`, `mock`, `opencode`, `pi`) or a harness
-registered by a Lua extension. `options` is the string map used by built-in Go
-adapters; `settings` carries structured values to Lua harnesses.
+registered Go factory (`linejson`, `mock`, `pi`) or a harness registered by a
+Lua extension (`opencode` ships in `extensions/opencode`). `options` is the
+string map passed to adapters; `settings` carries structured values to Lua
+harnesses.
 `max_concurrent` is the async worker limit.
 
 Config scripts run in a short-lived sandbox: only `base`, `string`, `table`,
@@ -206,11 +207,13 @@ database. Hot reload and network access are not implemented.
 
 ### OpenCode (ACP)
 
-A built-in harness type is selected like a plugin in Lua; no per-agent core code
-changes are needed. See [config.example.opencode.lua](config.example.opencode.lua)
-for a complete OpenCode entry:
+The ACP client is implemented by the shipped Lua extension in
+`extensions/opencode`; no per-agent core code changes are needed. Load it before
+selecting the harness and grant the ACP workspace in its manifest:
 
 ```lua
+extension("opencode", {path = "extensions/opencode"})
+
 harness("opencode", {
     type = "opencode",
     command = "opencode",
@@ -223,11 +226,13 @@ harness("opencode", {
 })
 ```
 
-The adapter runs `opencode acp`, negotiates ACP v1, creates a session in the
-absolute `dir`, streams `session/update` notifications into typed core events,
-and completes the task when `session/prompt` returns `stopReason: "end_turn"`.
-OpenCode supplies its own model/provider credentials and project config; sign
-in with `opencode auth login` before using a real provider. Agent instructions
+See [config.example.opencode.lua](config.example.opencode.lua) for a complete
+entry. The extension runs `opencode acp`, negotiates ACP v1, creates a session
+in the absolute `dir`, streams `session/update` notifications into typed core
+events, and completes the task when `session/prompt` returns
+`stopReason: "end_turn"`. OpenCode supplies its own model/provider credentials
+and project config; sign in with `opencode auth login` before using a real
+provider. Agent instructions
 are sent as assistant-audience prompt context because OpenCode does not
 advertise the ACP `systemPrompt` capability.
 

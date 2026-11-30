@@ -19,6 +19,18 @@ import (
 	glua "github.com/yuin/gopher-lua"
 )
 
+var forwardedEventTypes = map[event.Type]bool{
+	event.AgentStarted:     true,
+	event.AgentStopped:     true,
+	event.AgentError:       true,
+	event.ProcessExited:    true,
+	event.MessageStarted:   true,
+	event.MessageUpdated:   true,
+	event.MessageCompleted: true,
+	event.ToolStarted:      true,
+	event.ToolCompleted:    true,
+}
+
 // Factory creates harness instances from a Lua-registered factory function.
 type Factory struct {
 	registration extension.HarnessRegistration
@@ -232,7 +244,7 @@ func (a *Adapter) forward(sub *event.Subscription, taskID core.ID) {
 	for {
 		select {
 		case e := <-sub.C():
-			if e.TaskID != taskID {
+			if e.FromHarness || e.TaskID != taskID || !forwardedEventTypes[e.Type] {
 				continue
 			}
 			select {

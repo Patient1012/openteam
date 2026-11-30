@@ -39,6 +39,14 @@ type Event struct {
 	SessionID core.ID   `json:"session_id,omitempty"`
 	TaskID    core.ID   `json:"task_id,omitempty"`
 	Payload   any       `json:"payload,omitempty"`
+
+	// OnBus marks events that were published by an extension VM. The
+	// coordinator does not republish them, avoiding duplicate observations.
+	OnBus bool `json:"-"`
+	// FromHarness marks events that the coordinator has already republished
+	// from a harness channel. Lua adapters subscribe to the bus to observe
+	// extension output; skipping republished events prevents a feedback loop.
+	FromHarness bool `json:"-"`
 }
 
 // New constructs an event with the current UTC timestamp.
