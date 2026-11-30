@@ -359,10 +359,22 @@ func TestHelpOverlay(t *testing.T) {
 		t.Fatal("help should start hidden")
 	}
 
+	// When input is focused, ? is typed as a character, not help.
+	m.Update(tea.KeyPressMsg{Text: "?", Code: '?'})
+	if m.help.visible {
+		t.Fatal("help should not open when input is focused")
+	}
+	if m.input.Text() != "?" {
+		t.Fatalf("? should be inserted into input, got %q", m.input.Text())
+	}
+
+	// Switch focus to agents panel.
+	m.focus = focusAgents
+
 	// Press ? to show help
 	m.Update(tea.KeyPressMsg{Text: "?", Code: '?'})
 	if !m.help.visible {
-		t.Fatal("help should be visible after ?")
+		t.Fatal("help should be visible after ? from agents panel")
 	}
 
 	// Press ? again to hide
@@ -371,7 +383,7 @@ func TestHelpOverlay(t *testing.T) {
 		t.Fatal("help should be hidden after second ?")
 	}
 
-	// Press Esc to hide
+	// Show help again, then Esc to hide
 	m.Update(tea.KeyPressMsg{Text: "?", Code: '?'})
 	if !m.help.visible {
 		t.Fatal("help should be visible after ?")
@@ -379,5 +391,207 @@ func TestHelpOverlay(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.help.visible {
 		t.Fatal("help should be hidden after Esc")
+	}
+}
+
+func TestQFromNonInputQuits(t *testing.T) {
+	m := newTestModel(t)
+
+	// q from agents panel quits
+	m.focus = focusAgents
+	cmd := key(m, tea.KeyPressMsg{Text: "q", Code: 'q'})
+	if cmd == nil {
+		t.Fatal("q from agents panel did not return a shutdown command")
+	}
+	apply(t, m, cmd)
+	if !m.quitting {
+		t.Fatal("q from agents panel did not quit")
+	}
+
+	// q from tasks panel quits
+	m2 := newTestModel(t)
+	m2.focus = focusTasks
+	cmd2 := key(m2, tea.KeyPressMsg{Text: "q", Code: 'q'})
+	if cmd2 == nil {
+		t.Fatal("q from tasks panel did not return a shutdown command")
+	}
+	apply(t, m2, cmd2)
+	if !m2.quitting {
+		t.Fatal("q from tasks panel did not quit")
+	}
+
+	// q from conversation panel quits
+	m3 := newTestModel(t)
+	task := core.NewTask(core.NewID("agent"), "test")
+	_ = task.Assign()
+	m3.mergeTasks([]core.Task{*task})
+	m3.focus = focusConversation
+	m3.openTaskConversation(task.ID)
+	cmd3 := key(m3, tea.KeyPressMsg{Text: "q", Code: 'q'})
+	if cmd3 == nil {
+		t.Fatal("q from conversation panel did not return a shutdown command")
+	}
+	apply(t, m3, cmd3)
+	if !m3.quitting {
+		t.Fatal("q from conversation panel did not quit")
+	}
+}
+
+func TestQWithNonEmptyInputDoesNotQuit(t *testing.T) {
+	m := newTestModel(t)
+
+	// Type a non-q character first, then press q — should insert q, not quit.
+	apply(t, m, key(m, tea.KeyPressMsg{Text: "h", Code: 'h'}))
+	if m.input.Text() != "h" {
+		t.Fatalf("expected h to be inserted, got %q", m.input.Text())
+	}
+	apply(t, m, key(m, tea.KeyPressMsg{Text: "q", Code: 'q'}))
+	if m.input.Text() != "hq" {
+		t.Fatalf("expected q to be inserted, got %q", m.input.Text())
+	}
+	if m.quitting {
+		t.Fatal("q should not quit when composing a non-empty message")
+	}
+}
+
+func TestQWithEmptyInputQuits(t *testing.T) {
+	m := newTestModel(t)
+	cmd := key(m, tea.KeyPressMsg{Text: "q", Code: 'q'})
+	if cmd == nil {
+		t.Fatal("q with empty input did not return a shutdown command")
+	}
+	apply(t, m, cmd)
+	if !m.quitting {
+		t.Fatal("q with empty input should quit")
+	}
+}
+
+// TestNoDuplicateConversationEvents ensures each event is added exactly
+// once to its task's conversation buffer, including when that conversation
+// is currently open.
+func TestNoDuplicateConversationEvents(t *testing.T) {
+	m := newTestModel(t)
+	task := core.NewTask(core.NewID("agent"), "hello dup")
+	_ = task.Assign()
+	m.mergeTasks([]core.Task{*task})
+	m.openTaskConversation(task.ID)
+
+	// Send a message.started event for the open conversation.
+	e1 := event.New(event.MessageStarted)
+	e1.TaskID = task.ID
+	e1.Payload = event.MessagePayload{MessageID: core.ID("msg_1"), Text: "hello dup"}
+	m.Update(eventMsg{e: e1})
+
+	buf := m.conversations[task.ID]
+	if buf.numMessages() != 2 {
+		t.Fatalf("expected 2 messages (system + user), got %d", buf.numMessages())
+	}
+
+	// Send a message.updated event for the same task. Since the last message
+	// is a user message (not a streaming agent message), this creates a new
+	// streaming agent message.
+	e2 := event.New(event.MessageUpdated)
+	e2.TaskID = task.ID
+	e2.Payload = event.MessagePayload{MessageID: core.ID("msg_1"), Text: "hello dup world"}
+	m.Update(eventMsg{e: e2})
+
+	buf = m.conversations[task.ID]
+	if buf.numMessages() != 3 {
+		t.Fatalf("expected 3 messages after update (system + user + agent), got %d", buf.numMessages())
+	}
+	last := buf.lastMessage()
+	if last == nil || last.Role != RoleAgent || last.Text != "hello dup world" || !last.Streaming {
+		t.Fatalf("expected streaming agent message, got %+v", last)
+	}
+
+	// A second message.updated should update the same streaming message in place.
+	e2b := event.New(event.MessageUpdated)
+	e2b.TaskID = task.ID
+	e2b.Payload = event.MessagePayload{MessageID: core.ID("msg_1"), Text: "hello dup world!"}
+	m.Update(eventMsg{e: e2b})
+
+	buf = m.conversations[task.ID]
+	if buf.numMessages() != 3 {
+		t.Fatalf("expected 3 messages after second update, got %d", buf.numMessages())
+	}
+	last = buf.lastMessage()
+	if last == nil || last.Text != "hello dup world!" || !last.Streaming {
+		t.Fatalf("expected updated streaming message in place, got %+v", last)
+	}
+
+	// Send a message.completed event for the same task.
+	e3 := event.New(event.MessageCompleted)
+	e3.TaskID = task.ID
+	e3.Payload = event.MessagePayload{MessageID: core.ID("msg_1"), Text: "hello dup world!"}
+	m.Update(eventMsg{e: e3})
+
+	buf = m.conversations[task.ID]
+	if buf.numMessages() != 3 {
+		t.Fatalf("expected 3 messages after completion, got %d", buf.numMessages())
+	}
+	last = buf.lastMessage()
+	if last == nil || last.Text != "hello dup world!" || last.Streaming {
+		t.Fatalf("expected finalized message, got %+v", last)
+	}
+}
+
+// TestNoDuplicateToolEvents ensures tool events are added exactly once.
+func TestNoDuplicateToolEvents(t *testing.T) {
+	m := newTestModel(t)
+	task := core.NewTask(core.NewID("agent"), "tool test")
+	_ = task.Assign()
+	m.mergeTasks([]core.Task{*task})
+	m.openTaskConversation(task.ID)
+
+	e1 := event.New(event.ToolStarted)
+	e1.TaskID = task.ID
+	e1.Payload = event.ToolPayload{Name: "grep", Input: "pattern"}
+	m.Update(eventMsg{e: e1})
+
+	buf := m.conversations[task.ID]
+	if buf.numMessages() != 2 {
+		t.Fatalf("expected 2 messages (system + tool), got %d", buf.numMessages())
+	}
+	last := buf.lastMessage()
+	if last == nil || last.Role != RoleTool || last.ToolName != "grep" {
+		t.Fatalf("expected tool message, got %+v", last)
+	}
+
+	// Tool completed should attach to the same tool message, not create a new one.
+	e2 := event.New(event.ToolCompleted)
+	e2.TaskID = task.ID
+	e2.Payload = event.ToolPayload{Name: "grep", Output: "results"}
+	m.Update(eventMsg{e: e2})
+
+	buf = m.conversations[task.ID]
+	if buf.numMessages() != 2 {
+		t.Fatalf("expected 2 messages after tool completion, got %d", buf.numMessages())
+	}
+	last = buf.lastMessage()
+	if last == nil || last.ToolOutput != "results" || last.Text != "results" {
+		t.Fatalf("expected tool output attached, got %+v", last)
+	}
+}
+
+// TestNoDuplicateTaskEvents ensures task events are added exactly once.
+func TestNoDuplicateTaskEvents(t *testing.T) {
+	m := newTestModel(t)
+	task := core.NewTask(core.NewID("agent"), "task event test")
+	_ = task.Assign()
+	m.mergeTasks([]core.Task{*task})
+	m.openTaskConversation(task.ID)
+
+	e1 := event.New(event.TaskFailed)
+	e1.TaskID = task.ID
+	e1.Payload = event.ErrorPayload{Message: "boom"}
+	m.Update(eventMsg{e: e1})
+
+	buf := m.conversations[task.ID]
+	if buf.numMessages() != 2 {
+		t.Fatalf("expected 2 messages (system + error), got %d", buf.numMessages())
+	}
+	last := buf.lastMessage()
+	if last == nil || last.Role != RoleError || !strings.Contains(last.Text, "boom") {
+		t.Fatalf("expected error message, got %+v", last)
 	}
 }

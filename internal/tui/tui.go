@@ -145,14 +145,9 @@ func (m *Model) Init() tea.Cmd {
 
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	// Help overlay: ? or Esc toggles/closes it regardless of focus.
+	// Help overlay: Esc always closes it when visible.
 	if keyMsg, ok := msg.(tea.KeyPressMsg); ok {
-		key := keyMsg.Key()
-		if key.Text == "?" {
-			m.help.toggle()
-			return m, nil
-		}
-		if key.Code == tea.KeyEscape && m.help.visible {
+		if keyMsg.Key().Code == tea.KeyEscape && m.help.visible {
 			m.help.visible = false
 			return m, nil
 		}
@@ -173,11 +168,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case eventMsg:
 		m.appendEvent(msg.e)
-		// Route the event to the active conversation buffer.
-		if buf, ok := m.conversations[m.convID]; ok {
-			buf.addEvent(msg.e)
-		}
-		// Also create/update a buffer for any task mentioned in the event.
+		// Route the event to the task-specific conversation buffer. Each
+		// event is added exactly once: if the event's task is the currently
+		// open conversation, that buffer already receives it via the
+		// TaskID lookup below. Do not add it again via convID.
 		if !msg.e.TaskID.Empty() {
 			if _, ok := m.conversations[msg.e.TaskID]; !ok {
 				m.conversations[msg.e.TaskID] = newConversationBuffer(msg.e.TaskID)
@@ -334,22 +328,38 @@ func (m *Model) conversationView(width, height int) string {
 
 // inputView renders the multiline composer strip. The first line shows the
 // selected destination agent; wrapped/continuation lines are indented. A block
-// cursor marks the end of the last line.
+// cursor is rendered at the actual Textarea cursor position.
 func (m *Model) inputView() string {
 	lines := m.input.NumLines()
 	agent := m.agents[m.selectedAgent]
 	prefix := fmt.Sprintf("[%s] ▶ ", agent)
+	prefixLen := len(prefix)
+
 	out := make([]string, 0, lines)
 	for i := 0; i < lines; i++ {
 		line := m.input.LineAt(i)
 		if i == 0 {
 			line = prefix + line
 		} else {
-			line = strings.Repeat(" ", len(prefix)) + line
+			line = strings.Repeat(" ", prefixLen) + line
 		}
 		out = append(out, line)
 	}
-	out[len(out)-1] += "▌"
+
+	// Render the block cursor at the actual cursor position.
+	cursorLine := m.input.CursorLine()
+	cursorCol := m.input.CursorCol()
+	if cursorLine >= 0 && cursorLine < len(out) {
+		targetLine := out[cursorLine]
+		// Account for the prefix on line 0.
+		visualCol := cursorCol
+		if cursorLine == 0 {
+			visualCol += prefixLen
+		}
+		if visualCol >= 0 && visualCol <= len(targetLine) {
+			out[cursorLine] = targetLine[:visualCol] + "▌" + targetLine[visualCol:]
+		}
+	}
 	return strings.Join(out, "\n")
 }
 
@@ -369,6 +379,18 @@ func (m *Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	key := msg.Key()
+
+	// q quits from any panel except when composing a non-empty message.
+	if key.Text == "q" && m.focus != focusInput {
+		return m, m.shutdown()
+	}
+
+	// ? opens the help overlay from any panel except input (where it is
+	// typed as a regular character).
+	if key.Text == "?" && m.focus != focusInput {
+		m.help.toggle()
+		return m, nil
+	}
 
 	// Focus cycling works regardless of current focus.
 	switch key.Code {
@@ -544,14 +566,21 @@ func (m *Model) updateKeyConversation(key tea.Key) (tea.Model, tea.Cmd) {
 }
 
 // openTaskConversation switches the conversation view to the given task,
-// creating a buffer if needed and seeding it with the task's description as
-// a user message.
+// creating a buffer if needed. The task description is shown as a system
+// note (task created), not as a live user message, because only the
+// description is persisted — the actual conversation is reconstructed from
+// live events.
 func (m *Model) openTaskConversation(id core.ID) {
 	if _, ok := m.conversations[id]; !ok {
 		m.conversations[id] = newConversationBuffer(id)
 		if m.selectedTask >= 0 && m.selectedTask < len(m.tasks) {
 			task := m.tasks[m.selectedTask]
-			m.conversations[id].addUserMessage(task.Description, task.CreatedAt)
+			m.conversations[id].messages = append(m.conversations[id].messages, ConversationMessage{
+				Role:   RoleSystem,
+				Text:   fmt.Sprintf("task created: %s", task.Description),
+				At:     task.CreatedAt,
+				TaskID: id,
+			})
 		}
 	}
 	m.convID = id

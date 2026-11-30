@@ -159,17 +159,6 @@ func (c *ConversationBuffer) addEvent(e event.Event) {
 	}
 }
 
-// addUserMessage appends a user-sent message (used when a task is first
-// loaded from the store and its description represents the user's message).
-func (c *ConversationBuffer) addUserMessage(text string, at time.Time) {
-	c.messages = append(c.messages, ConversationMessage{
-		Role:   RoleUser,
-		Text:   text,
-		At:     at,
-		TaskID: c.taskID,
-	})
-}
-
 // numMessages returns the total message count.
 func (c *ConversationBuffer) numMessages() int {
 	return len(c.messages)
