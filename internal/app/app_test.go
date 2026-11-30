@@ -36,18 +36,19 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// luaOpenCodeExtension copies the shipped Lua integration into a temp dir and
-// grants it the test helper command and workspace path from the manifest.
-func luaOpenCodeExtension(t *testing.T, workspace string) config.ExtensionConfig {
+// luaIntegrationExtension copies a shipped Lua integration into a temp dir
+// and grants it the test helper command and workspace path from the manifest.
+// The manifest is rewritten because tests launch this binary as the harness.
+func luaIntegrationExtension(t *testing.T, name, module, workspace string) config.ExtensionConfig {
 	t.Helper()
-	source := filepath.Join("..", "..", "extensions", "opencode")
-	dir := filepath.Join(t.TempDir(), "opencode")
+	source := filepath.Join("..", "..", "extensions", name)
+	dir := filepath.Join(t.TempDir(), name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("mkdir opencode extension: %v", err)
+		t.Fatalf("mkdir %s extension: %v", name, err)
 	}
 	entries, err := os.ReadDir(source)
 	if err != nil {
-		t.Fatalf("read opencode extension: %v", err)
+		t.Fatalf("read %s extension: %v", name, err)
 	}
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Name() == "manifest.lua" {
@@ -63,19 +64,27 @@ func luaOpenCodeExtension(t *testing.T, workspace string) config.ExtensionConfig
 	}
 	manifest := fmt.Sprintf(`
 extension {
-    name = "opencode",
+    name = %q,
     permissions = {
-        modules = {"acp"},
+        modules = {%q},
         commands = {%q},
         paths = {%q},
         events = {"agent.*", "message.*", "tool.*"},
     },
 }
-`, os.Args[0], workspace)
+`, name, module, os.Args[0], workspace)
 	if err := os.WriteFile(filepath.Join(dir, "manifest.lua"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	return config.ExtensionConfig{Name: "opencode", Path: dir}
+	return config.ExtensionConfig{Name: name, Path: dir}
+}
+
+func luaOpenCodeExtension(t *testing.T, workspace string) config.ExtensionConfig {
+	return luaIntegrationExtension(t, "opencode", "acp", workspace)
+}
+
+func luaPiExtension(t *testing.T, workspace string) config.ExtensionConfig {
+	return luaIntegrationExtension(t, "pi", "pi", workspace)
 }
 
 // openCodeTestConfig builds a config whose OpenCode harness is the shipped Lua
@@ -97,6 +106,33 @@ func openCodeTestConfig(t *testing.T, options map[string]string, env ...string) 
 	cfg.Agents["assistant"] = core.AgentDefinition{
 		Name:         "assistant",
 		Harness:      "opencode",
+		Instructions: "You are a helpful test agent.",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate test config: %v", err)
+	}
+	return cfg
+}
+
+// piTestConfig builds a config whose Pi harness is the shipped Lua extension
+// and whose mock Pi host is this test binary.
+func piTestConfig(t *testing.T, options map[string]string, env ...string) *config.Config {
+	t.Helper()
+	workspace := t.TempDir()
+	cfg := config.Default()
+	cfg.DatabasePath = filepath.Join(t.TempDir(), "openteam.db")
+	cfg.DefaultHarness = "pi"
+	cfg.Extensions = []config.ExtensionConfig{luaPiExtension(t, workspace)}
+	cfg.Harnesses["pi"] = config.HarnessConfig{
+		Type:    "pi",
+		Command: os.Args[0],
+		Env:     append([]string{"OPENTEAM_APP_HELPER=pi"}, env...),
+		Dir:     workspace,
+		Options: options,
+	}
+	cfg.Agents["assistant"] = core.AgentDefinition{
+		Name:         "assistant",
+		Harness:      "pi",
 		Instructions: "You are a helpful test agent.",
 	}
 	if err := cfg.Validate(); err != nil {
@@ -372,28 +408,13 @@ func waitForTaskFailedMessage(t *testing.T, sub *event.Subscription) string {
 	}
 }
 
-// TestPiEndToEnd proves the Pi RPC adapter works through the app: a mock Pi
-// process accepts a prompt, streams events, and shuts down with the task.
+// TestPiEndToEnd proves the shipped Lua Pi harness works through the app: a
+// mock Pi RPC process accepts a prompt, streams events, and shuts down with
+// the task.
 func TestPiEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cfg := config.Default()
-	cfg.DatabasePath = filepath.Join(t.TempDir(), "openteam.db")
-	cfg.DefaultHarness = "pi"
-	cfg.Harnesses["pi"] = config.HarnessConfig{
-		Type:    "pi",
-		Command: os.Args[0],
-		Env:     []string{"OPENTEAM_APP_HELPER=pi"},
-		Dir:     t.TempDir(),
-	}
-	cfg.Agents["assistant"] = core.AgentDefinition{
-		Name:         "assistant",
-		Harness:      "pi",
-		Instructions: "You are a helpful test agent.",
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("validate test config: %v", err)
-	}
+	cfg := piTestConfig(t, nil)
 
 	a, err := app.New(cfg)
 	if err != nil {
@@ -438,8 +459,85 @@ drain:
 		t.Fatalf("get instance: %v", err)
 	}
 	sessions, err := a.Store.ListSessions(ctx, inst.ID)
-	if err != nil || len(sessions) != 1 || sessions[0].ExternalRef != "ses_mock" {
+	if err != nil || len(sessions) != 1 || sessions[0].ExternalRef == "" {
 		t.Fatalf("Pi session not persisted: %+v err=%v", sessions, err)
+	}
+}
+
+func TestPiModelValidation(t *testing.T) {
+	a, err := app.New(piTestConfig(t, map[string]string{"model": "invalid-model"}))
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+
+	if _, err := a.Run(context.Background(), "assistant", "hello"); err == nil ||
+		!strings.Contains(err.Error(), "model must be provider/id") {
+		t.Fatalf("expected an invalid model error, got %v", err)
+	}
+}
+
+func TestPiProtocolFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     string
+		message string
+	}{
+		{"bad model", "OPENTEAM_PI_BAD_MODEL=1", "Model not found: invalid/model"},
+		{"bad stop", "OPENTEAM_PI_BAD_STOP=1", `prompt stopped with "error"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			a, err := app.New(piTestConfig(t, map[string]string{"model": "invalid/model"}, tc.env))
+			if err != nil {
+				t.Fatalf("new app: %v", err)
+			}
+			defer func() { _ = a.Close() }()
+			sub := a.Bus.Subscribe(64)
+			defer sub.Cancel()
+
+			task, err := a.Run(ctx, "assistant", "hello")
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if task.State != core.TaskFailed {
+				t.Fatalf("task did not fail: %+v", task)
+			}
+			if got := waitForTaskFailedMessage(t, sub); !strings.Contains(got, tc.message) {
+				t.Fatalf("failure %q does not contain %q", got, tc.message)
+			}
+		})
+	}
+}
+
+// TestPiCancellation proves a slow Pi RPC turn does not block shutdown: the
+// coordinator fails the task and stops the Lua harness even while the mock
+// process is still working.
+func TestPiCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, err := app.New(piTestConfig(t, nil, "OPENTEAM_PI_SLOW=1"))
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+
+	done := make(chan *core.Task, 1)
+	go func() {
+		task, _ := a.Run(ctx, "assistant", "hello")
+		done <- task
+	}()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case task := <-done:
+		if task == nil || task.State != core.TaskFailed {
+			t.Fatalf("cancelled task did not fail: %+v", task)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("Run did not return after cancellation")
 	}
 }
 

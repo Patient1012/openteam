@@ -8,8 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
-
-	"github.com/Patient1012/openteam/internal/harness/pi"
+	"time"
 )
 
 // Main runs the Pi RPC protocol loop until stdin closes.
@@ -24,7 +23,7 @@ func Main() {
 		if line == "" {
 			continue
 		}
-		record, err := pi.Decode(line)
+		record, err := Decode(line)
 		if err != nil {
 			respond("", "parse", false, err.Error(), nil)
 			continue
@@ -57,13 +56,13 @@ func Main() {
 	}
 }
 
-func prompt(record pi.Message) {
+func prompt(record Message) {
 	respond(record.ID, "prompt", true, "", nil)
 	text := ""
 	if len(record.Message) > 0 {
 		_ = json.Unmarshal(record.Message, &text)
 	}
-	// The adapter prefixes agent instructions and separates them with a blank
+	// The Lua harness prefixes agent instructions and separates them with a blank
 	// line; echo only the user message so tests can assert the task result.
 	if index := strings.LastIndex(text, "\n\n"); index >= 0 {
 		text = text[index+2:]
@@ -98,6 +97,9 @@ func prompt(record pi.Message) {
 		"result":     map[string]any{"content": []any{map[string]any{"type": "text", "text": "done"}}},
 		"isError":    false,
 	})
+	if os.Getenv("OPENTEAM_PI_SLOW") == "1" {
+		time.Sleep(2 * time.Second)
+	}
 	write(map[string]any{
 		"type":     "agent_end",
 		"messages": []any{assistantMessage(response, stopReason)},

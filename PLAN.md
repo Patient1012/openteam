@@ -395,3 +395,17 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   `go test ./...`, `go test -race ./...`, `go vet ./...`, and `git diff --check`
   pass. The run command and Lua smoke config still work; TUI smoke run with
   piped input exits cleanly.
+- 2026-11-30: Ported the Pi RPC harness from Go into the shipped `extensions/pi`
+  Lua extension, mirroring the OpenCode port (5.8). Removed `internal/harness/pi`
+  and its app registration; `internal/harness/pihost/host.go` now owns its own
+  wire types and the mock gains an `OPENTEAM_PI_SLOW` mode. Refactored
+  `internal/app/app_test.go` to share a `luaIntegrationExtension` helper across
+  the opencode and pi extensions and added `TestPiModelValidation`,
+  `TestPiProtocolFailures`, and `TestPiCancellation`. Fixed the Lua stop-reason
+  message to match the original Go adapter ("prompt stopped with ...") and the
+  persisted session-ref assertion to accept the extension-returned placeholder,
+  since the async `get_state` resolves after `start()` returns. `go test ./...`,
+  `go test -race ./...`, `go vet ./...`, and `git diff --check` pass; a CLI
+  smoke run from a temporary Lua config with `cmd/mockpirpc` printed
+  `task ...: completed` and `echo: hello`. Live provider smoke tests 4.4/4.9
+  remain blocked by missing provider credentials.
