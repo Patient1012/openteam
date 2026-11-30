@@ -93,13 +93,13 @@ func TestSubmitQueuesTaskAndClearsInput(t *testing.T) {
 	for _, r := range "hello tui" {
 		apply(t, m, key(m, tea.KeyPressMsg{Text: string(r), Code: r}))
 	}
-	if m.input != "hello tui" {
-		t.Fatalf("input = %q", m.input)
+	if m.input.Text() != "hello tui" {
+		t.Fatalf("input = %q", m.input.Text())
 	}
 
 	apply(t, m, key(m, tea.KeyPressMsg{Text: "\r", Code: tea.KeyEnter}))
-	if m.input != "" {
-		t.Fatalf("input was not cleared: %q", m.input)
+	if m.input.Text() != "" {
+		t.Fatalf("input was not cleared: %q", m.input.Text())
 	}
 	if len(m.tasks) != 1 || m.tasks[0].Description != "hello tui" {
 		t.Fatalf("submitted task not shown: %+v", m.tasks)
@@ -146,12 +146,12 @@ func TestNavigationAndPaste(t *testing.T) {
 	}
 
 	m.Update(tea.PasteMsg{Content: "pasted\nmessage"})
-	if m.input != "pasted message" {
-		t.Fatalf("paste = %q", m.input)
+	if m.input.Text() != "pasted\nmessage" {
+		t.Fatalf("paste = %q", m.input.Text())
 	}
 	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyBackspace}))
-	if m.input != "pasted messag" {
-		t.Fatalf("backspace = %q", m.input)
+	if m.input.Text() != "pasted\nmessag" {
+		t.Fatalf("backspace = %q", m.input.Text())
 	}
 }
 

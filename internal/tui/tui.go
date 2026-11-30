@@ -56,22 +56,10 @@ type Model struct {
 	tasks         []core.Task
 	selectedTask  int
 	events        []event.Event
-	input         string
+	input         *Textarea
 	status        string
 	quitting      bool
 }
-
-var (
-	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	panelStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("238"))
-	mutedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
-	activeStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86"))
-	errorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	successStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("42"))
-	inputStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("86"))
-)
 
 // New builds a TUI model around an already configured App. It subscribes to
 // the event bus before starting the worker pool so no early event is lost.
@@ -102,8 +90,9 @@ func New(a *app.App) (*Model, error) {
 		serve:  serve,
 		width:  100,
 		height: 30,
-		agents: agents,
-		status: "ready",
+		agents:   agents,
+		input:    NewTextarea(),
+		status:   "ready",
 	}, nil
 }
 
@@ -124,7 +113,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateKey(msg)
 
 	case tea.PasteMsg:
-		m.input += strings.ReplaceAll(msg.Content, "\n", " ")
+		m.input.InsertString(msg.Content)
 		return m, nil
 
 	case eventMsg:
@@ -184,7 +173,7 @@ func (m *Model) View() tea.View {
 	var content string
 	if m.width < 48 || m.height < 12 {
 		content = "Terminal is too small for OpenTeam (>= 48x12).\n" +
-			"Type a message and press enter: " + m.input
+			"Type a message and press enter: " + m.input.Text()
 	} else {
 		content = m.fullView()
 	}
@@ -223,31 +212,55 @@ func (m *Model) fullView() string {
 		m.panel("Tasks", m.tasksView(leftWidth-4, bottomHeight-3), leftWidth, bottomHeight),
 		m.panel("Events", m.eventsView(rightWidth-4, bottomHeight-3), rightWidth, bottomHeight))
 
-	prompt := "> " + m.input + "▌"
+	inputView := m.inputView()
 	if m.quitting {
-		prompt = mutedStyle.Render("shutting down…")
+		inputView = mutedStyle.Render("shutting down…")
 	}
 	keys := "enter submit · tab agent · ↑↓ task · ctrl+r refresh · ctrl+u clear · q quit"
 	if m.status != "" {
 		keys = m.status + "  ·  " + keys
 	}
 	return lipgloss.JoinVertical(lipgloss.Left,
-		header, top, bottom, inputStyle.Render(clip(prompt, m.width)), mutedStyle.Render(clip(keys, m.width)))
+		header, top, bottom, inputStyle.Render(clip(inputView, m.width)), mutedStyle.Render(clip(keys, m.width)))
+}
+
+// inputView renders the multiline composer strip. The first line shows the
+// selected destination agent; wrapped/continuation lines are indented. A block
+// cursor marks the end of the last line.
+func (m *Model) inputView() string {
+	lines := m.input.NumLines()
+	agent := m.agents[m.selectedAgent]
+	prefix := fmt.Sprintf("[%s] ▶ ", agent)
+	out := make([]string, 0, lines)
+	for i := 0; i < lines; i++ {
+		line := m.input.LineAt(i)
+		if i == 0 {
+			line = prefix + line
+		} else {
+			line = strings.Repeat(" ", len(prefix)) + line
+		}
+		out = append(out, line)
+	}
+	out[len(out)-1] += "▌"
+	return strings.Join(out, "\n")
 }
 
 func (m *Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	key := msg.Key()
 	switch msg.Keystroke() {
 	case "ctrl+c":
 		return m, m.shutdown()
 	case "ctrl+u":
-		m.input = ""
+		m.input.Clear()
 		m.status = "input cleared"
 		return m, nil
 	case "ctrl+r":
 		return m, m.reload()
+	case "ctrl+enter":
+		m.input.Enter()
+		return m, nil
 	}
 
+	key := msg.Key()
 	switch key.Code {
 	case tea.KeyEnter:
 		return m.submit()
@@ -270,27 +283,39 @@ func (m *Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.moveTask(5)
 		return m, nil
 	case tea.KeyBackspace:
-		runes := []rune(m.input)
-		if len(runes) > 0 {
-			m.input = string(runes[:len(runes)-1])
-		}
+		m.input.Backspace()
+		return m, nil
+	case tea.KeyDelete:
+		m.input.Delete()
 		return m, nil
 	case tea.KeyEscape:
-		m.input = ""
+		m.input.Clear()
+		return m, nil
+	case tea.KeyLeft:
+		m.input.CursorLeft()
+		return m, nil
+	case tea.KeyRight:
+		m.input.CursorRight()
+		return m, nil
+	case tea.KeyHome:
+		m.input.col = 0
+		return m, nil
+	case tea.KeyEnd:
+		m.input.col = len([]rune(m.input.currentLine()))
 		return m, nil
 	}
 
 	if key.Text != "" && key.Mod&^(tea.ModShift|tea.ModCapsLock) == 0 {
-		if key.Text == "q" && m.input == "" {
+		if key.Text == "q" && m.input.Text() == "" {
 			return m, m.shutdown()
 		}
-		m.input += key.Text
+		m.input.InsertString(key.Text)
 	}
 	return m, nil
 }
 
 func (m *Model) submit() (tea.Model, tea.Cmd) {
-	text := strings.TrimSpace(m.input)
+	text := strings.TrimSpace(m.input.Text())
 	if text == "" {
 		m.status = "type a message first"
 		return m, nil
@@ -300,7 +325,7 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	agent := m.agents[m.selectedAgent]
-	m.input = ""
+	m.input.Clear()
 	m.status = "queued for " + agent
 	return m, func() tea.Msg {
 		task, err := m.app.Submit(m.ctx, agent, text)
