@@ -1,4 +1,4 @@
-# OpenTeam (Go core)
+# OpenTeam
 
 OpenTeam is an open-source platform for orchestrating multiple independent AI
 agents. This repository contains the **Go core only**: process management, a
@@ -16,8 +16,6 @@ workflows. Built-in Go harnesses and Lua-defined harnesses use the same
 universal interface. Real OpenCode (ACP v1) and Pi (RPC JSONL) adapters are
 verified against mock hosts; live provider smoke tests are still pending. No
 TUI is included.
-
-Repository: https://github.com/Patient1012/openteam
 
 See [PLAN.md](PLAN.md), [ARCHITECTURE.md](ARCHITECTURE.md), and
 [DECISIONS.md](DECISIONS.md) for the implementation plan, boundaries, and design
