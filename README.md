@@ -1,9 +1,7 @@
 # OpenTeam
 
 OpenTeam is an open-source platform for orchestrating multiple independent AI
-agents. This repository contains the **Go core only**: process management, a
-universal harness interface, events, tasks, configuration, and persistence.
-The TUI is a client of this core and is intentionally not part of it.
+agents. 
 
 Status: **Phase 5 Lua extensions implemented**. Go is the runtime; Lua is the
 configuration and extension language. The core starts a harness as a headless
