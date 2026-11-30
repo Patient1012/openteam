@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/Patient1012/openteam/internal/core"
 )
@@ -12,8 +13,9 @@ import (
 // ErrNotFound is returned when a requested row does not exist.
 var ErrNotFound = errors.New("store: not found")
 
-// Store persists the state needed to coordinate agents and tasks. Large
-// conversation transcripts are deliberately out of scope.
+// Store persists the state needed to coordinate agents and tasks.
+// Conversation messages are persisted as a first-class concern so that
+// transcripts survive application restarts.
 type Store interface {
 	SaveAgentDefinition(ctx context.Context, def *core.AgentDefinition) error
 	GetAgentDefinition(ctx context.Context, id core.ID) (*core.AgentDefinition, error)
@@ -35,5 +37,23 @@ type Store interface {
 	ListAllTasks(ctx context.Context) ([]core.Task, error)
 	ListQueuedTasks(ctx context.Context) ([]core.Task, error)
 
+	CreateMessage(ctx context.Context, msg *Message) error
+	UpdateMessage(ctx context.Context, msg *Message) error
+	ListMessages(ctx context.Context, taskID core.ID) ([]Message, error)
+
 	Close() error
+}
+
+// Message is a persisted conversation message associated with a task.
+type Message struct {
+	ID          core.ID    // store row ID
+	TaskID      core.ID    // which task this message belongs to
+	ExternalRef core.ID    // MessagePayload.MessageID for correlating streaming updates
+	Role        string     // user, agent, tool, error, system
+	Text        string
+	ToolName    string
+	ToolInput   string
+	ToolOutput  string
+	Streaming   bool
+	CreatedAt   time.Time
 }

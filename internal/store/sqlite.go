@@ -79,6 +79,20 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_instance ON sessions(instance_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_agent ON tasks(agent_id);
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    external_ref TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    tool_name TEXT NOT NULL DEFAULT '',
+    tool_input TEXT NOT NULL DEFAULT '',
+    tool_output TEXT NOT NULL DEFAULT '',
+    streaming INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_id);
+CREATE INDEX IF NOT EXISTS idx_messages_external_ref ON messages(external_ref);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
@@ -384,6 +398,62 @@ FROM tasks WHERE state IN (?, ?) ORDER BY created_at`, string(core.TaskPending),
 	return scanTasks(rows)
 }
 
+// CreateMessage inserts a new conversation message.
+func (s *SQLite) CreateMessage(ctx context.Context, msg *Message) error {
+	if msg == nil {
+		return errors.New("store: nil message")
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO messages (id, task_id, external_ref, role, text, tool_name, tool_input, tool_output, streaming, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(msg.ID), string(msg.TaskID), string(msg.ExternalRef), msg.Role, msg.Text,
+		msg.ToolName, msg.ToolInput, msg.ToolOutput, boolToInt(msg.Streaming), formatTime(msg.CreatedAt))
+	if err != nil {
+		return fmt.Errorf("store: create message: %w", err)
+	}
+	return nil
+}
+
+// UpdateMessage updates an existing conversation message by ID.
+func (s *SQLite) UpdateMessage(ctx context.Context, msg *Message) error {
+	if msg == nil {
+		return errors.New("store: nil message")
+	}
+	result, err := s.db.ExecContext(ctx, `
+UPDATE messages SET role=?, text=?, tool_name=?, tool_input=?, tool_output=?, streaming=?, created_at=? WHERE id=?`,
+		msg.Role, msg.Text, msg.ToolName, msg.ToolInput, msg.ToolOutput, boolToInt(msg.Streaming),
+		formatTime(msg.CreatedAt), string(msg.ID))
+	if err != nil {
+		return fmt.Errorf("store: update message: %w", err)
+	}
+	return requireOneRow(result, "update message")
+}
+
+// ListMessages returns all conversation messages for a task, oldest first.
+func (s *SQLite) ListMessages(ctx context.Context, taskID core.ID) ([]Message, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, task_id, external_ref, role, text, tool_name, tool_input, tool_output, streaming, created_at
+FROM messages WHERE task_id = ? ORDER BY created_at`, string(taskID))
+	if err != nil {
+		return nil, fmt.Errorf("store: list messages: %w", err)
+	}
+	defer rows.Close()
+	var msgs []Message
+	for rows.Next() {
+		var m Message
+		var created string
+		var streaming int
+		if err := rows.Scan(&m.ID, &m.TaskID, &m.ExternalRef, &m.Role, &m.Text,
+			&m.ToolName, &m.ToolInput, &m.ToolOutput, &streaming, &created); err != nil {
+			return nil, fmt.Errorf("store: scan message: %w", err)
+		}
+		m.Streaming = streaming != 0
+		m.CreatedAt = parseTime(created)
+		msgs = append(msgs, m)
+	}
+	return msgs, rows.Err()
+}
+
 func scanTasks(rows *sql.Rows) ([]core.Task, error) {
 	defer rows.Close()
 	tasks := make([]core.Task, 0)
@@ -443,6 +513,13 @@ func parseNullableTime(value sql.NullString) *time.Time {
 	}
 	t := parseTime(value.String)
 	return &t
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 var _ Store = (*SQLite)(nil)

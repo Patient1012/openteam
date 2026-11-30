@@ -538,6 +538,148 @@ func (c *Coordinator) pump(ctx context.Context, events <-chan event.Event, agent
 			}
 		}
 	}
+	// msgMap correlates MessagePayload.MessageID to the store row ID so that
+	// streaming updates (MessageUpdated) can update the same stored message.
+	msgMap := make(map[core.ID]core.ID)
+	persist := func(e event.Event) {
+		persistCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		switch e.Type {
+		case event.MessageStarted:
+			p, _ := e.Payload.(event.MessagePayload)
+			msg := &store.Message{
+				ID:          core.NewID("message"),
+				TaskID:      taskID,
+				ExternalRef: p.MessageID,
+				Role:        string(message.RoleUser),
+				Text:        p.Text,
+				CreatedAt:   e.At,
+			}
+			if err := c.store.CreateMessage(persistCtx, msg); err != nil {
+				return
+			}
+			msgMap[p.MessageID] = msg.ID
+		case event.MessageUpdated:
+			p, _ := e.Payload.(event.MessagePayload)
+			msgID, ok := msgMap[p.MessageID]
+			if !ok {
+				msg := &store.Message{
+					ID:          core.NewID("message"),
+					TaskID:      taskID,
+					ExternalRef: p.MessageID,
+					Role:        string(message.RoleAgent),
+					Text:        p.Text,
+					Streaming:   true,
+					CreatedAt:   e.At,
+				}
+				if err := c.store.CreateMessage(persistCtx, msg); err != nil {
+					return
+				}
+				msgMap[p.MessageID] = msg.ID
+			} else {
+				msg := &store.Message{
+					ID:          msgID,
+					TaskID:      taskID,
+					ExternalRef: p.MessageID,
+					Role:        string(message.RoleAgent),
+					Text:        p.Text,
+					Streaming:   true,
+					CreatedAt:   e.At,
+				}
+				if err := c.store.UpdateMessage(persistCtx, msg); err != nil {
+					return
+				}
+			}
+		case event.MessageCompleted:
+			p, _ := e.Payload.(event.MessagePayload)
+			msgID, ok := msgMap[p.MessageID]
+			if !ok {
+				msg := &store.Message{
+					ID:          core.NewID("message"),
+					TaskID:      taskID,
+					ExternalRef: p.MessageID,
+					Role:        string(message.RoleAgent),
+					Text:        p.Text,
+					Streaming:   false,
+					CreatedAt:   e.At,
+				}
+				if err := c.store.CreateMessage(persistCtx, msg); err != nil {
+					return
+				}
+				msgMap[p.MessageID] = msg.ID
+			} else {
+				msg := &store.Message{
+					ID:          msgID,
+					TaskID:      taskID,
+					ExternalRef: p.MessageID,
+					Role:        string(message.RoleAgent),
+					Text:        p.Text,
+					Streaming:   false,
+					CreatedAt:   e.At,
+				}
+				if err := c.store.UpdateMessage(persistCtx, msg); err != nil {
+					return
+				}
+			}
+		case event.ToolStarted:
+			p, _ := e.Payload.(event.ToolPayload)
+			msg := &store.Message{
+				ID:        core.NewID("message"),
+				TaskID:    taskID,
+				Role:      string(message.RoleTool),
+				ToolName:  p.Name,
+				ToolInput: p.Input,
+				CreatedAt: e.At,
+			}
+			if err := c.store.CreateMessage(persistCtx, msg); err != nil {
+				return
+			}
+		case event.ToolCompleted:
+			p, _ := e.Payload.(event.ToolPayload)
+			msgs, err := c.store.ListMessages(persistCtx, taskID)
+			if err != nil {
+				return
+			}
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if msgs[i].Role == string(message.RoleTool) &&
+					msgs[i].ToolName == p.Name &&
+					msgs[i].ToolOutput == "" {
+					msgs[i].ToolOutput = p.Output
+					msgs[i].Text = p.Output
+					msgs[i].Streaming = false
+					msgs[i].CreatedAt = e.At
+					if err := c.store.UpdateMessage(persistCtx, &msgs[i]); err != nil {
+						return
+					}
+					break
+				}
+			}
+		case event.AgentError:
+			p, _ := e.Payload.(event.ErrorPayload)
+			msg := &store.Message{
+				ID:        core.NewID("message"),
+				TaskID:    taskID,
+				Role:      string(message.RoleError),
+				Text:      p.Message,
+				CreatedAt: e.At,
+			}
+			if err := c.store.CreateMessage(persistCtx, msg); err != nil {
+				return
+			}
+		case event.TaskFailed:
+			p, _ := e.Payload.(event.ErrorPayload)
+			msg := &store.Message{
+				ID:        core.NewID("message"),
+				TaskID:    taskID,
+				Role:      string(message.RoleError),
+				Text:      fmt.Sprintf("task failed: %s", p.Message),
+				CreatedAt: e.At,
+			}
+			if err := c.store.CreateMessage(persistCtx, msg); err != nil {
+				return
+			}
+		}
+	}
 	for {
 		select {
 		case e, ok := <-events:
@@ -568,6 +710,7 @@ func (c *Coordinator) pump(ctx context.Context, events <-chan event.Event, agent
 				}
 				report(outcome{err: errors.New(messageText)})
 			}
+			persist(e)
 		case <-ctx.Done():
 			if ctx.Err() != context.Canceled {
 				report(outcome{err: ctx.Err()})

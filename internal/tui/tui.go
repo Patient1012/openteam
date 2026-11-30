@@ -566,22 +566,43 @@ func (m *Model) updateKeyConversation(key tea.Key) (tea.Model, tea.Cmd) {
 }
 
 // openTaskConversation switches the conversation view to the given task,
-// creating a buffer if needed. The task description is shown as a system
-// note (task created), not as a live user message, because only the
-// description is persisted — the actual conversation is reconstructed from
-// live events.
+// creating a buffer if needed. Persisted messages are loaded from the store
+// and seeded into the buffer; the task description is shown as a system note
+// only when there are no persisted messages.
 func (m *Model) openTaskConversation(id core.ID) {
 	if _, ok := m.conversations[id]; !ok {
-		m.conversations[id] = newConversationBuffer(id)
-		if m.selectedTask >= 0 && m.selectedTask < len(m.tasks) {
-			task := m.tasks[m.selectedTask]
-			m.conversations[id].messages = append(m.conversations[id].messages, ConversationMessage{
-				Role:   RoleSystem,
-				Text:   fmt.Sprintf("task created: %s", task.Description),
-				At:     task.CreatedAt,
-				TaskID: id,
-			})
+		buf := newConversationBuffer(id)
+
+		// Load persisted conversation history from the store.
+		stored, err := m.app.Store.ListMessages(m.ctx, id)
+		if err == nil {
+			for _, msg := range stored {
+				buf.addStoreMessage(msg)
+			}
 		}
+
+		// If no messages were persisted yet, show the task description as a
+		// system note so the conversation isn't blank. Look up the task by
+		// ID rather than relying on the selected task index.
+		if buf.numMessages() == 0 {
+			var task *core.Task
+			for i := range m.tasks {
+				if m.tasks[i].ID == id {
+					task = &m.tasks[i]
+					break
+				}
+			}
+			if task != nil {
+				buf.messages = append(buf.messages, ConversationMessage{
+					Role:   RoleSystem,
+					Text:   fmt.Sprintf("task created: %s", task.Description),
+					At:     task.CreatedAt,
+					TaskID: id,
+				})
+			}
+		}
+
+		m.conversations[id] = buf
 	}
 	m.convID = id
 	m.conversations[id].scrollToBottom()

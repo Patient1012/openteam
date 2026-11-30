@@ -1,6 +1,6 @@
 # OpenTeam TUI Redesign — Design & Implementation Plan
 
-Status: **Implemented** (Phases 1–5 complete)
+Status: **Implemented** (Phases 1–6 complete)
 
 This document analyzes the existing TUI, identifies gaps, proposes a layout and
 interaction model, and lays out a phased implementation plan. All phases have
@@ -225,74 +225,73 @@ keyboard navigation, resizing, streaming, scrolling, and message submission.
 - Tests: keyboard navigation (Tab/Shift+Tab/arrows/Enter/Esc), resizing
   (small/large terminals), streaming (message.updated updates in place),
   scrolling (conversation viewport), message submission (multiline, paste,
-  clear).
+  clear), conversation persistence/restoration, tool events, failed requests,
+  cancellation, empty conversations, no agents.
 - `go test ./...`, `go test -race ./...`, `go vet ./...`, `git diff --check`.
 - Update `README.md` TUI section if behavior changes.
 
+### Phase 6 — Conversation persistence (implemented)
+- Added `messages` table to SQLite with columns: id, task_id, external_ref,
+  role, text, tool_name, tool_input, tool_output, streaming, created_at.
+- Added `store.Message` type and `CreateMessage`/`UpdateMessage`/`ListMessages`
+  to the `Store` interface and SQLite implementation.
+- Added `message.RoleError` to the message package.
+- Coordinator's `pump` persists conversation-relevant events
+  (MessageStarted/Updated/Completed, ToolStarted/Completed, AgentError,
+  TaskFailed) to the store, correlating streaming updates via
+  `MessagePayload.MessageID` → store row ID mapping.
+- TUI's `openTaskConversation` loads persisted messages from
+  `store.ListMessages` and seeds the `ConversationBuffer`; task description is
+  shown as a system note only when no messages exist yet.
+
 ---
 
-## 7. Conversation History Persistence — Proposed Approach
+## 7. Conversation History Persistence — Implemented Approach
 
-### Current behavior (implemented)
+### Current behavior
 
-Conversations are reconstructed **only from live events** during the current
-session. The `ConversationBuffer` holds messages in memory, keyed by
-`TaskID`. When a task is opened, a system note `"task created: <description>"`
-is shown — this is clearly distinguished from live user/agent messages, since
-only the task description is persisted in SQLite, not individual messages.
+Conversations are persisted to SQLite via the `messages` table. The
+coordinator's `pump` method writes conversation-relevant events to the store
+as they flow through. The TUI loads persisted messages when opening a
+conversation, so transcripts survive application restarts.
 
-On restart, the TUI reloads tasks from SQLite via `ListAllTasks`, but the
-conversation buffer for each task starts empty (except for the system note).
-This means:
-
-- ✅ Task state, result, and timestamps are persisted across restarts.
-- ❌ Individual conversation messages (user text, agent streaming text, tool
-  calls/results, errors) are lost on restart.
-- ✅ The TUI never pretends a persisted task description is a live user
-  message; it is shown as a system note.
-
-### Proposed persistence approach (not implemented)
-
-To persist full conversation history across restarts, add a `messages` table
-to SQLite:
+**Schema** (in `internal/store/sqlite.go`):
 
 ```sql
 CREATE TABLE IF NOT EXISTS messages (
     id           TEXT PRIMARY KEY,
-    task_id      TEXT NOT NULL REFERENCES tasks(id),
-    role         TEXT NOT NULL,        -- user, agent, tool, error, system
+    task_id      TEXT NOT NULL,
+    external_ref TEXT NOT NULL DEFAULT '',
+    role         TEXT NOT NULL,
     text         TEXT NOT NULL,
-    tool_name    TEXT,
-    tool_input   TEXT,
-    tool_output  TEXT,
+    tool_name    TEXT NOT NULL DEFAULT '',
+    tool_input   TEXT NOT NULL DEFAULT '',
+    tool_output  TEXT NOT NULL DEFAULT '',
     streaming    INTEGER NOT NULL DEFAULT 0,
-    created_at   TIMESTAMP NOT NULL
+    created_at   TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_messages_task_id ON messages(task_id);
-CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_id);
+CREATE INDEX IF NOT EXISTS idx_messages_external_ref ON messages(external_ref);
 ```
 
-**Write path:** When the coordinator or an event handler observes a
-conversation-relevant event (`message.started`, `message.updated`,
-`message.completed`, `tool.started`, `tool.completed`, `agent.error`,
-`task.failed`, `task.completed`), insert or update a row in `messages`.
-Streaming updates (`message.updated`) update the existing row by `message_id`
-rather than inserting a new row.
+**Write path:** The coordinator's `pump` persists events:
+- `message.started` → `CreateMessage` (role=user, external_ref=MessageID)
+- `message.updated` → `CreateMessage` or `UpdateMessage` (role=agent,
+  streaming=true), correlated by external_ref
+- `message.completed` → `UpdateMessage` (streaming=false, final text)
+- `tool.started` → `CreateMessage` (role=tool)
+- `tool.completed` → `UpdateMessage` (tool output attached)
+- `agent.error` / `task.failed` → `CreateMessage` (role=error)
 
-**Read path:** On TUI startup or task open, load messages for the task from
-SQLite ordered by `created_at`, and seed the `ConversationBuffer` with them.
-Live events continue to append/update the buffer in memory and are also
-persisted to SQLite.
+**Read path:** `TUI.openTaskConversation` calls
+`store.ListMessages(taskID)` and seeds the `ConversationBuffer` with
+`addStoreMessage`. Live events continue to append/update the buffer in memory
+and are also persisted via the coordinator.
 
-**Key design decision:** Store messages keyed by `message_id` (from
-`MessagePayload.MessageID`), not by auto-increment row ID. This allows
-streaming updates to overwrite the same row. The `message_id` is generated by
-the coordinator when a task is submitted and is stable for the lifetime of
-the task.
-
-This approach does not require changes to the harness interface, coordinator,
-or event types — only a new store table and write/read methods. It should be
-presented for review before implementation.
+**Key design decision:** Messages are correlated by
+`MessagePayload.MessageID` (stored as `external_ref`), not by the store's own
+row ID. This allows streaming updates (`message.updated`) to update the same
+stored message rather than creating duplicate rows.
 
 ## 8. Open questions
 

@@ -17,12 +17,13 @@ const (
 	RoleUser   Role = "user"
 	RoleAgent  Role = "agent"
 	RoleTool   Role = "tool"
+	RoleError  Role = "error"
 )
 
 // Valid reports whether r is a known role.
 func (r Role) Valid() bool {
 	switch r {
-	case RoleSystem, RoleUser, RoleAgent, RoleTool:
+	case RoleSystem, RoleUser, RoleAgent, RoleTool, RoleError:
 		return true
 	default:
 		return false

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Patient1012/openteam/internal/core"
 	"github.com/Patient1012/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/store"
 )
 
 // MessageRole identifies who produced a conversation message.
@@ -112,6 +113,7 @@ func (c *ConversationBuffer) addEvent(e event.Event) {
 			At:       e.At,
 			TaskID:   e.TaskID,
 			ToolName: payload.Name,
+			ToolInput: payload.Input,
 		})
 	case event.ToolCompleted:
 		payload, _ := e.Payload.(event.ToolPayload)
@@ -157,6 +159,22 @@ func (c *ConversationBuffer) addEvent(e event.Event) {
 			TaskID: e.TaskID,
 		})
 	}
+}
+
+// addStoreMessage appends a persisted store.Message to the buffer without
+// event-specific logic (streaming detection, tool matching, etc.). Used when
+// restoring conversation history from the store.
+func (c *ConversationBuffer) addStoreMessage(msg store.Message) {
+	c.messages = append(c.messages, ConversationMessage{
+		Role:      MessageRole(msg.Role),
+		Text:      msg.Text,
+		At:        msg.CreatedAt,
+		TaskID:    msg.TaskID,
+		ToolName:  msg.ToolName,
+		ToolInput: msg.ToolInput,
+		ToolOutput: msg.ToolOutput,
+		Streaming: msg.Streaming,
+	})
 }
 
 // numMessages returns the total message count.
