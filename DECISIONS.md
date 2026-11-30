@@ -493,3 +493,23 @@ append a new entry with the date and link it to the superseded entry.
   republished by the coordinator; forwarded harness events are stamped
   `FromHarness` so Lua subscribers do not see a feedback loop. This refines
   D023/D025 without changing the ACP wire contract.
+
+## 2026-11-30 — D035: The TUI is an asynchronous leaf client
+
+- **Context:** Phase 1 explicitly excluded a UI; later phases added async
+  submission, an event bus, and a persistent store. A terminal client now needs
+  live updates without coupling the core to Bubble Tea.
+- **Decision:** Add `internal/tui` as a Bubble Tea v2 model that calls only
+  `App` methods and subscribes to `event.Bus`. Blocking calls become commands
+  returning typed messages; the worker pool starts with the model and is shut
+  down on quit. `cmd/openteam tui` owns `App` creation and `Close`.
+- **Alternatives:** A synchronous CLI-only UI; calling core APIs directly from
+  `View`; adding UI callbacks to the coordinator; embedding an HTTP server.
+- **Reason:** Bubble Tea's single-threaded update loop cannot tolerate blocking
+  calls, and the core must remain UI-agnostic. Commands and bus messages keep
+  each state transition deterministic and testable.
+- **Consequence:** `store.ListAllTasks` was added as a read-only history query;
+  no harness or coordinator behavior changed. Submit uses a fresh store copy
+  because the coordinator may mutate its in-memory task immediately after
+  queueing. Keyboard help, bounded event history, and alt-screen rendering are
+  part of the client, not the core.

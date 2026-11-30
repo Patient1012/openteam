@@ -1,8 +1,9 @@
 # OpenTeam Architecture
 
-Scope: the Go core only. The TUI is a client and is explicitly out of scope.
-This document describes boundaries and current implementation intent; when code
-diverges, update this file and record the reason in `DECISIONS.md`.
+Scope: the Go core plus its thin clients. The TUI is a leaf client with no
+core imports. This document describes boundaries and current implementation
+intent; when code diverges, update this file and record the reason in
+`DECISIONS.md`.
 
 ## Top-level shape
 
@@ -222,8 +223,18 @@ extension manager, and coordinator from the Lua config. Built-in Go factories
 are registered first; extensions are loaded next; their Lua harness factories
 are registered into the same registry before the coordinator is built. `Close`
 stops coordination, then extension VMs, then the bus and store. `cmd/openteam`
-is a thin client that calls `App` and prints plain text. There is no TUI package
-in the core.
+is a thin client with `run` for plain-text use and `tui` for interactive use.
+
+### `internal/tui`
+
+Phase 6 adds a Bubble Tea v2 full-window client built only on `App` APIs. The
+model owns no harness and no coordinator logic: `Submit`, `ListAllTasks`,
+`GetTask`, and `Shutdown` run as asynchronous commands, while bus events stream
+into `Update` one at a time. This keeps the terminal responsive and preserves
+the single-threaded state model Bubble Tea requires. The TUI starts `App.Serve`
+when it opens and shuts the worker pool down on `q` or `ctrl+c`; the CLI retains
+ownership of `App.Close`. Recent tasks are loaded from SQLite so a restarted
+client can see work from earlier sessions.
 
 #### Phase 2 async additions
 

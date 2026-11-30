@@ -19,7 +19,7 @@ verified by tests.
 
 ```text
 cmd/
-  openteam/                 thin, headless CLI entry point (no TUI)
+  openteam/                 thin CLI entry point with run and tui subcommands
   mockharness/              test harness executable speaking the line JSON protocol
 internal/
   core/                     domain types: definitions, instances, tasks, sessions, IDs, states
@@ -37,11 +37,13 @@ internal/
   harness/lua/              Go proxy implementing harness.Harness in Lua
   coordinator/              task assignment, state tracking, result recording, event forwarding
   app/                      composition root: wires config, extensions, registry, store, bus, coordinator
+  tui/                      Bubble Tea client built only on public App APIs
 ```
 
-Dependencies point inward: `cmd` → `app` → (`config`, `coordinator`, `harness`,
-`store`) → (`core`, `event`, `message`, `process`). No package imports `cmd` or a
-UI package.
+Dependencies point inward: `cmd` → (`app`, `tui`) → (`config`, `coordinator`,
+`harness`, `store`) → (`core`, `event`, `message`, `process`). The TUI is a leaf
+client: no core package imports it, and it changes no harness or coordinator
+behavior.
 
 ## Major interfaces and data structures
 
@@ -271,6 +273,29 @@ Lua harnesses meet at one registry.
 Remote execution and out-of-process extension protocols remain future work;
 this phase keeps extension code inside the app's sandboxed Lua runtime.
 
+### Phase 6 — Interactive TUI (complete)
+
+Goal: provide a full-window terminal client for the existing headless core with
+live events, task history, and task submission, without changing harness or
+coordinator behavior.
+
+- [x] 6.1 Add `store.ListAllTasks` so read-only clients can load recent task
+  history across agent instances without knowing instance IDs. **Deps:** Phase
+  2. **Accept:** store test returns all tasks newest first.
+- [x] 6.2 Add `internal/tui`: a Bubble Tea v2 model with agent/task panes, task
+  detail, a bounded live event log, a single-line composer, keyboard help, and
+  responsive layout. Core calls run as commands; bus events stream into Update.
+  **Deps:** 6.1. **Accept:** unit tests cover rendering, submission, refresh,
+  navigation, pasting, and Ctrl+C/`q` shutdown through a real App and mock
+  harness.
+- [x] 6.3 Add `openteam tui -config FILE.lua`, keeping `openteam run` unchanged.
+  The TUI starts the async worker pool, shuts it down on quit, and leaves `App`
+  ownership to the CLI. **Deps:** 6.2. **Accept:** CLI help shows both commands
+  and a piped-input smoke run exits cleanly.
+- [x] 6.4 Update README/ARCHITECTURE/DECISIONS and run the full checks. **Deps:**
+  6.1–6.3. **Accept:** `go test ./...`, `go test -race ./...`, `go vet ./...`,
+  and `git diff --check` pass.
+
 ## First vertical slice and how it is tested
 
 The slice is deliberately narrow and entirely headless:
@@ -362,3 +387,11 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   and `git diff --check` pass. A CLI smoke run from a temporary Lua config with
   `cmd/mockacp` printed `task ...: completed` and `echo: hello`. Live provider
   smoke tests 4.4/4.9 remain blocked by missing provider credentials.
+- 2026-11-30: Implemented Phase 6 interactive TUI (D035) with Bubble Tea v2.
+  Added agent/task/event panes, task detail, async submission and refresh,
+  keyboard navigation, deterministic shutdown, `openteam tui`, and read-only
+  `store.ListAllTasks`. Fixed a submit-path race by loading the task copy from
+  SQLite instead of reading a task the worker pool may already mutate.
+  `go test ./...`, `go test -race ./...`, `go vet ./...`, and `git diff --check`
+  pass. The run command and Lua smoke config still work; TUI smoke run with
+  piped input exits cleanly.

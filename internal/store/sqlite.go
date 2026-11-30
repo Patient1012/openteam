@@ -359,6 +359,19 @@ FROM tasks WHERE agent_id = ? ORDER BY created_at`, string(agentID))
 	return scanTasks(rows)
 }
 
+// ListAllTasks returns the most recent tasks across every agent instance. It
+// is used by read-only clients such as the TUI; coordination still relies on
+// the agent-scoped and queued queries.
+func (s *SQLite) ListAllTasks(ctx context.Context) ([]core.Task, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, agent_id, parent_id, description, state, result, error, created_at, updated_at
+FROM tasks ORDER BY created_at DESC LIMIT 200`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list all tasks: %w", err)
+	}
+	return scanTasks(rows)
+}
+
 // ListQueuedTasks returns tasks still awaiting execution, including tasks that
 // were assigned before a restart.
 func (s *SQLite) ListQueuedTasks(ctx context.Context) ([]core.Task, error) {

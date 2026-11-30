@@ -32,6 +32,7 @@ type Store interface {
 	UpdateTask(ctx context.Context, task *core.Task) error
 	GetTask(ctx context.Context, id core.ID) (*core.Task, error)
 	ListTasks(ctx context.Context, agentID core.ID) ([]core.Task, error)
+	ListAllTasks(ctx context.Context) ([]core.Task, error)
 	ListQueuedTasks(ctx context.Context) ([]core.Task, error)
 
 	Close() error

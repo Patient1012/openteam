@@ -24,7 +24,7 @@ rationale.
 ## Layout
 
 ```text
-cmd/openteam/              headless CLI client
+cmd/openteam/              CLI client with run and tui subcommands
 cmd/mockharness/           mock linejson harness process for tests and demos
 cmd/mockacp/               mock ACP agent process for tests and demos
 cmd/mockpirpc/             mock Pi RPC agent process for tests and demos
@@ -47,6 +47,7 @@ internal/lua/              embedded Lua sandbox shared by config and extensions
 internal/extension/        extension loader, manager, and opent.* API
 internal/coordinator/      task execution and result recording
 internal/app/              composition root used by clients
+internal/tui/              Bubble Tea full-window client
 ```
 
 ## Requirements
@@ -72,6 +73,19 @@ echo: hello
 
 Agent definitions come from Lua config; instances, sessions, tasks (including
 parent/child links), and results are persisted in SQLite.
+
+### Interactive TUI
+
+```sh
+./bin/openteam tui -config openteam.lua
+```
+
+The TUI uses the same config and database as `run`. It opens a full-window
+layout with agents, task history, task detail, and a live event log. Type a
+message and press `enter` to queue it for the selected agent; press `tab` to
+switch agents, `↑`/`↓` to inspect tasks, `ctrl+r` to reload history, `ctrl+u`
+to clear the composer, and `q` or `ctrl+c` to shut down deterministically.
+Recent tasks are loaded from SQLite at startup, so interrupted work is visible.
 
 ### Async API (Go clients)
 

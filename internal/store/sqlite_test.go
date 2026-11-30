@@ -117,6 +117,18 @@ func TestInstanceSessionAndTaskPersistence(t *testing.T) {
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("list tasks: %+v err=%v", tasks, err)
 	}
+
+	second := core.NewTask(inst.ID, "second")
+	if err := st.CreateTask(ctx, second); err != nil {
+		t.Fatalf("create second task: %v", err)
+	}
+	all, err := st.ListAllTasks(ctx)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("list all tasks: %+v err=%v", all, err)
+	}
+	if all[0].ID != second.ID {
+		t.Fatalf("newest task first: got %s, want %s", all[0].ID, second.ID)
+	}
 }
 
 func TestQueuedTasksAndParentID(t *testing.T) {
