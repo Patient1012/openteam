@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,7 +81,7 @@ func TestViewShowsWorkspace(t *testing.T) {
 	content := view.Content
 	for _, want := range []string{
 		"OpenTeam", "Agents", "assistant", "reviewer", "Tasks",
-		"hello from the tui", "Events", "message.completed", "enter submit",
+		"hello from the tui", "Activity", "message.completed", "submit",
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("view does not contain %q:\n%s", want, content)
@@ -136,14 +137,20 @@ func TestNavigationAndPaste(t *testing.T) {
 		t.Fatalf("newest task first: %+v", m.tasks)
 	}
 
+	// Move focus to the tasks panel before navigating.
+	m.focus = focusTasks
 	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyDown}))
 	if m.selectedTask != 1 {
 		t.Fatalf("selected task = %d, want 1", m.selectedTask)
 	}
-	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyTab}))
+	// Focus agents panel, move selection to reviewer.
+	m.focus = focusAgents
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyDown}))
 	if m.agents[m.selectedAgent] != "reviewer" {
 		t.Fatalf("selected agent = %q", m.agents[m.selectedAgent])
 	}
+	// Return focus to input for paste/backspace tests.
+	m.focus = focusInput
 
 	m.Update(tea.PasteMsg{Content: "pasted\nmessage"})
 	if m.input.Text() != "pasted\nmessage" {
@@ -167,5 +174,210 @@ func TestQuitShutsDownWorkerPool(t *testing.T) {
 	}
 	if _, err := m.app.Submit(context.Background(), "assistant", "after quit"); err == nil {
 		t.Fatal("submissions still accepted after shutdown")
+	}
+}
+
+func TestFocusCycling(t *testing.T) {
+	m := newTestModel(t)
+	if m.focus != focusInput {
+		t.Fatalf("initial focus = %v, want input", m.focus)
+	}
+
+	// Tab cycles: input -> agents -> tasks -> conversation -> input
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyTab}))
+	if m.focus != focusAgents {
+		t.Fatalf("after tab: focus = %v, want agents", m.focus)
+	}
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyTab}))
+	if m.focus != focusTasks {
+		t.Fatalf("after tab: focus = %v, want tasks", m.focus)
+	}
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyTab}))
+	if m.focus != focusConversation {
+		t.Fatalf("after tab: focus = %v, want conversation", m.focus)
+	}
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyTab}))
+	if m.focus != focusInput {
+		t.Fatalf("after tab: focus = %v, want input", m.focus)
+	}
+
+	// Shift+Tab cycles backward: input -> conversation -> tasks -> agents -> input
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}))
+	if m.focus != focusConversation {
+		t.Fatalf("after shift+tab: focus = %v, want conversation", m.focus)
+	}
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}))
+	if m.focus != focusTasks {
+		t.Fatalf("after shift+tab: focus = %v, want tasks", m.focus)
+	}
+}
+
+func TestAgentSelection(t *testing.T) {
+	m := newTestModel(t)
+	m.focus = focusAgents
+
+	if m.agents[m.selectedAgent] != "assistant" {
+		t.Fatalf("initial agent = %q, want assistant", m.agents[m.selectedAgent])
+	}
+
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyDown}))
+	if m.agents[m.selectedAgent] != "reviewer" {
+		t.Fatalf("after down: agent = %q, want reviewer", m.agents[m.selectedAgent])
+	}
+
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyUp}))
+	if m.agents[m.selectedAgent] != "assistant" {
+		t.Fatalf("after up: agent = %q, want assistant", m.agents[m.selectedAgent])
+	}
+
+	// Enter selects agent and returns focus to input
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyEnter}))
+	if m.focus != focusInput {
+		t.Fatalf("after enter: focus = %v, want input", m.focus)
+	}
+}
+
+func TestTaskConversationOpening(t *testing.T) {
+	m := newTestModel(t)
+	task := core.NewTask(core.NewID("agent"), "hello conversation")
+	_ = task.Assign()
+	m.mergeTasks([]core.Task{*task})
+
+	m.focus = focusTasks
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyEnter}))
+	if m.focus != focusConversation {
+		t.Fatalf("after enter on task: focus = %v, want conversation", m.focus)
+	}
+	if m.convID != task.ID {
+		t.Fatalf("convID = %v, want %v", m.convID, task.ID)
+	}
+
+	// Esc returns focus to input
+	apply(t, m, key(m, tea.KeyPressMsg{Code: tea.KeyEscape}))
+	if m.focus != focusInput {
+		t.Fatalf("after esc: focus = %v, want input", m.focus)
+	}
+}
+
+func TestConversationScrolling(t *testing.T) {
+	m := newTestModel(t)
+	task := core.NewTask(core.NewID("agent"), "first message")
+	_ = task.Assign()
+	m.mergeTasks([]core.Task{*task})
+	m.openTaskConversation(task.ID)
+
+	buf := m.conversations[task.ID]
+	if buf == nil {
+		t.Fatal("conversation buffer not created")
+	}
+
+	// Add several messages to test scrolling
+	for i := 0; i < 5; i++ {
+		e := event.New(event.MessageUpdated)
+		e.TaskID = task.ID
+		e.Payload = event.MessagePayload{Text: fmt.Sprintf("streaming %d", i)}
+		m.appendEvent(e)
+		if b, ok := m.conversations[task.ID]; ok {
+			buf = b
+		}
+	}
+
+	// Scroll up
+	buf.scroll(5)
+	if buf.offset != 5 {
+		t.Fatalf("scroll offset = %d, want 5", buf.offset)
+	}
+
+	// Scroll to bottom
+	buf.scrollToBottom()
+	if buf.offset != 0 {
+		t.Fatalf("scroll to bottom: offset = %d, want 0", buf.offset)
+	}
+}
+
+func TestStreamingMessageUpdate(t *testing.T) {
+	m := newTestModel(t)
+	task := core.NewTask(core.NewID("agent"), "hello stream")
+	_ = task.Assign()
+	m.mergeTasks([]core.Task{*task})
+	m.openTaskConversation(task.ID)
+
+	// First streaming update creates a new agent message
+	e1 := event.New(event.MessageUpdated)
+	e1.TaskID = task.ID
+	e1.Payload = event.MessagePayload{Text: "hello"}
+	m.Update(eventMsg{e: e1})
+
+	buf := m.conversations[task.ID]
+	last := buf.lastMessage()
+	if last == nil || last.Role != RoleAgent || last.Text != "hello" || !last.Streaming {
+		t.Fatalf("expected streaming agent message, got %+v", last)
+	}
+
+	// Second streaming update modifies in place
+	e2 := event.New(event.MessageUpdated)
+	e2.TaskID = task.ID
+	e2.Payload = event.MessagePayload{Text: "hello world"}
+	m.Update(eventMsg{e: e2})
+
+	buf = m.conversations[task.ID]
+	last = buf.lastMessage()
+	if last == nil || last.Text != "hello world" || !last.Streaming {
+		t.Fatalf("expected updated streaming message, got %+v", last)
+	}
+
+	// Completed finalizes the message
+	e3 := event.New(event.MessageCompleted)
+	e3.TaskID = task.ID
+	e3.Payload = event.MessagePayload{Text: "hello world"}
+	m.Update(eventMsg{e: e3})
+
+	buf = m.conversations[task.ID]
+	last = buf.lastMessage()
+	if last == nil || last.Text != "hello world" || last.Streaming {
+		t.Fatalf("expected finalized agent message, got %+v", last)
+	}
+}
+
+func TestSmallTerminalView(t *testing.T) {
+	m := newTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	view := m.View()
+	if !view.AltScreen {
+		t.Fatal("expected alternate screen")
+	}
+	content := view.Content
+	// Small terminal should show the compact message, not full layout
+	if !strings.Contains(content, "OpenTeam needs a larger terminal") {
+		t.Fatalf("small terminal should show compact view, got:\n%s", content)
+	}
+}
+
+func TestHelpOverlay(t *testing.T) {
+	m := newTestModel(t)
+	if m.help.visible {
+		t.Fatal("help should start hidden")
+	}
+
+	// Press ? to show help
+	m.Update(tea.KeyPressMsg{Text: "?", Code: '?'})
+	if !m.help.visible {
+		t.Fatal("help should be visible after ?")
+	}
+
+	// Press ? again to hide
+	m.Update(tea.KeyPressMsg{Text: "?", Code: '?'})
+	if m.help.visible {
+		t.Fatal("help should be hidden after second ?")
+	}
+
+	// Press Esc to hide
+	m.Update(tea.KeyPressMsg{Text: "?", Code: '?'})
+	if !m.help.visible {
+		t.Fatal("help should be visible after ?")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.help.visible {
+		t.Fatal("help should be hidden after Esc")
 	}
 }

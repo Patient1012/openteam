@@ -23,7 +23,36 @@ import (
 const (
 	maxEvents = 200
 	maxTasks  = 100
+
+	minWidth  = 48
+	minHeight = 12
 )
+
+// focusArea identifies which panel currently receives keyboard input.
+type focusArea int
+
+const (
+	focusInput focusArea = iota
+	focusAgents
+	focusTasks
+	focusConversation
+)
+
+// focusLabel returns a short label for the focus area, used in the status bar.
+func (f focusArea) focusLabel() string {
+	switch f {
+	case focusInput:
+		return "input"
+	case focusAgents:
+		return "agents"
+	case focusTasks:
+		return "tasks"
+	case focusConversation:
+		return "conversation"
+	default:
+		return "?"
+	}
+}
 
 // Asynchronous results delivered to Update.
 type eventMsg struct{ e event.Event }
@@ -48,14 +77,21 @@ type Model struct {
 	sub    *event.Subscription
 	serve  <-chan error
 
+	sidebar *Sidebar
+	help    *helpOverlay
+
 	width  int
 	height int
 
 	agents        []string
 	selectedAgent int
+	agentStatus   map[string]agentStatus
 	tasks         []core.Task
 	selectedTask  int
 	events        []event.Event
+	conversations map[core.ID]*ConversationBuffer
+	convID        core.ID // task ID whose conversation is displayed
+	focus         focusArea
 	input         *Textarea
 	status        string
 	quitting      bool
@@ -82,18 +118,24 @@ func New(a *app.App) (*Model, error) {
 		close(serve)
 	}()
 
-	return &Model{
-		app:    a,
-		ctx:    ctx,
-		cancel: cancel,
-		sub:    a.Bus.Subscribe(256),
-		serve:  serve,
-		width:  100,
-		height: 30,
-		agents:   agents,
-		input:    NewTextarea(),
-		status:   "ready",
-	}, nil
+	m := &Model{
+		app:           a,
+		ctx:           ctx,
+		cancel:        cancel,
+		sub:           a.Bus.Subscribe(256),
+		serve:         serve,
+		width:         100,
+		height:        30,
+		agents:        agents,
+		agentStatus:   make(map[string]agentStatus),
+		conversations: make(map[core.ID]*ConversationBuffer),
+		focus:         focusInput,
+		input:         NewTextarea(),
+		status:        "ready",
+	}
+	m.sidebar = newSidebar(m)
+	m.help = newHelpOverlay()
+	return m, nil
 }
 
 // Init implements tea.Model.
@@ -103,6 +145,19 @@ func (m *Model) Init() tea.Cmd {
 
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// Help overlay: ? or Esc toggles/closes it regardless of focus.
+	if keyMsg, ok := msg.(tea.KeyPressMsg); ok {
+		key := keyMsg.Key()
+		if key.Text == "?" {
+			m.help.toggle()
+			return m, nil
+		}
+		if key.Code == tea.KeyEscape && m.help.visible {
+			m.help.visible = false
+			return m, nil
+		}
+	}
+
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -118,6 +173,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case eventMsg:
 		m.appendEvent(msg.e)
+		// Route the event to the active conversation buffer.
+		if buf, ok := m.conversations[m.convID]; ok {
+			buf.addEvent(msg.e)
+		}
+		// Also create/update a buffer for any task mentioned in the event.
+		if !msg.e.TaskID.Empty() {
+			if _, ok := m.conversations[msg.e.TaskID]; !ok {
+				m.conversations[msg.e.TaskID] = newConversationBuffer(msg.e.TaskID)
+			}
+			m.conversations[msg.e.TaskID].addEvent(msg.e)
+		}
 		var load tea.Cmd
 		if !msg.e.TaskID.Empty() {
 			load = m.loadTask(msg.e.TaskID)
@@ -170,9 +236,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View implements tea.Model.
 func (m *Model) View() tea.View {
+	if m.help.visible {
+		content := m.help.render(m.width)
+		view := tea.NewView(content)
+		view.AltScreen = true
+		return view
+	}
+
 	var content string
-	if m.width < 48 || m.height < 12 {
-		content = "Terminal is too small for OpenTeam (>= 48x12).\n" +
+	if m.width < minWidth || m.height < minHeight {
+		content = "OpenTeam needs a larger terminal (>= 48x12).\n" +
 			"Type a message and press enter: " + m.input.Text()
 	} else {
 		content = m.fullView()
@@ -182,8 +255,9 @@ func (m *Model) View() tea.View {
 	return view
 }
 
+// fullView renders the complete workspace layout: header, split sidebar /
+// conversation, input strip, and key hints.
 func (m *Model) fullView() string {
-
 	leftWidth := m.width / 3
 	if leftWidth < 24 {
 		leftWidth = 24
@@ -203,25 +277,59 @@ func (m *Model) fullView() string {
 		bottomHeight = 4
 	}
 
-	header := titleStyle.Render("OpenTeam") + mutedStyle.Render(
-		fmt.Sprintf("  %d agents  ·  %d tasks  ·  %d events", len(m.agents), len(m.tasks), len(m.events)))
+	agentName := m.agents[m.selectedAgent]
+	harnessName := m.app.Config.Agents[agentName].Harness
+	header := titleStyle.Render("OpenTeam") + "  " +
+		mutedStyle.Render(fmt.Sprintf("%d agents  ·  %d tasks  ·  %d events  ·  [%s · %s]",
+			len(m.agents), len(m.tasks), len(m.events), agentName, harnessName))
+
 	top := lipgloss.JoinHorizontal(lipgloss.Top,
-		m.panel("Agents", m.agentsView(leftWidth-4, topHeight-3), leftWidth, topHeight),
-		m.panel("Task detail", m.detailView(rightWidth-4, topHeight-3), rightWidth, topHeight))
+		m.panel("Agents", m.sidebar.agentsView(leftWidth-4, topHeight-3), leftWidth, topHeight),
+		m.panel("Conversation", m.conversationView(rightWidth-4, topHeight-3), rightWidth, topHeight))
 	bottom := lipgloss.JoinHorizontal(lipgloss.Top,
-		m.panel("Tasks", m.tasksView(leftWidth-4, bottomHeight-3), leftWidth, bottomHeight),
-		m.panel("Events", m.eventsView(rightWidth-4, bottomHeight-3), rightWidth, bottomHeight))
+		m.panel("Tasks", m.sidebar.tasksView(leftWidth-4, bottomHeight-3), leftWidth, bottomHeight),
+		m.panel("Activity", m.eventsView(rightWidth-4, bottomHeight-3), rightWidth, bottomHeight))
 
 	inputView := m.inputView()
 	if m.quitting {
 		inputView = mutedStyle.Render("shutting down…")
 	}
-	keys := "enter submit · tab agent · ↑↓ task · ctrl+r refresh · ctrl+u clear · q quit"
+	keys := fmt.Sprintf("Tab: %s · ↑↓: navigate · Enter: submit/open · ?: help · q: quit",
+		m.focus.focusLabel())
 	if m.status != "" {
 		keys = m.status + "  ·  " + keys
 	}
 	return lipgloss.JoinVertical(lipgloss.Left,
 		header, top, bottom, inputStyle.Render(clip(inputView, m.width)), mutedStyle.Render(clip(keys, m.width)))
+}
+
+// conversationView renders the conversation buffer for the currently
+// displayed task. If no task is selected, it shows a placeholder.
+func (m *Model) conversationView(width, height int) string {
+	if len(m.tasks) == 0 {
+		return mutedStyle.Render("No tasks yet. Send a message to start a conversation.")
+	}
+
+	buf, ok := m.conversations[m.convID]
+	if !ok || buf.numMessages() == 0 {
+		// Show task detail as a fallback when there are no messages yet.
+		if m.selectedTask >= 0 && m.selectedTask < len(m.tasks) {
+			task := m.tasks[m.selectedTask]
+			lines := []string{
+				mutedStyle.Render("Task: " + string(task.ID)),
+				mutedStyle.Render("State: " + string(task.State)),
+				"",
+				userStyle.Render("▶ user") + " " + mutedStyle.Render("now"),
+				"    " + clip(task.Description, width-4),
+				"",
+				mutedStyle.Render("Send a message below to begin."),
+			}
+			return fit(strings.Join(lines, "\n"), width, height)
+		}
+		return mutedStyle.Render("Select a task to view its conversation.")
+	}
+
+	return buf.render(width, height)
 }
 
 // inputView renders the multiline composer strip. The first line shows the
@@ -261,27 +369,53 @@ func (m *Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	key := msg.Key()
+
+	// Focus cycling works regardless of current focus.
+	switch key.Code {
+	case tea.KeyTab:
+		if key.Mod&tea.ModShift != 0 {
+			m.cycleFocus(-1)
+		} else {
+			m.cycleFocus(1)
+		}
+		return m, nil
+	}
+
+	// Context-sensitive handling per focus area.
+	switch m.focus {
+	case focusInput:
+		return m.updateKeyInput(key)
+	case focusAgents:
+		return m.updateKeyAgents(key)
+	case focusTasks:
+		return m.updateKeyTasks(key)
+	case focusConversation:
+		return m.updateKeyConversation(key)
+	}
+	return m, nil
+}
+
+func (m *Model) cycleFocus(delta int) {
+	areas := []focusArea{focusInput, focusAgents, focusTasks, focusConversation}
+	idx := -1
+	for i, a := range areas {
+		if a == m.focus {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	idx = (idx + delta + len(areas)) % len(areas)
+	m.focus = areas[idx]
+	m.status = "focus: " + m.focus.focusLabel()
+}
+
+func (m *Model) updateKeyInput(key tea.Key) (tea.Model, tea.Cmd) {
 	switch key.Code {
 	case tea.KeyEnter:
 		return m.submit()
-	case tea.KeyTab:
-		if len(m.agents) > 0 {
-			m.selectedAgent = (m.selectedAgent + 1) % len(m.agents)
-			m.status = "agent: " + m.agents[m.selectedAgent]
-		}
-		return m, nil
-	case tea.KeyUp:
-		m.moveTask(-1)
-		return m, nil
-	case tea.KeyDown:
-		m.moveTask(1)
-		return m, nil
-	case tea.KeyPgUp:
-		m.moveTask(-5)
-		return m, nil
-	case tea.KeyPgDown:
-		m.moveTask(5)
-		return m, nil
 	case tea.KeyBackspace:
 		m.input.Backspace()
 		return m, nil
@@ -303,6 +437,20 @@ func (m *Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEnd:
 		m.input.col = len([]rune(m.input.currentLine()))
 		return m, nil
+	case tea.KeyUp, tea.KeyDown:
+		// In input focus, Up/Down move within the textarea lines if
+		// multiline, otherwise cycle focus.
+		if m.input.NumLines() > 1 {
+			switch key.Code {
+			case tea.KeyUp:
+				m.input.CursorUp()
+			case tea.KeyDown:
+				m.input.CursorDown()
+			}
+			return m, nil
+		}
+		m.cycleFocus(1)
+		return m, nil
 	}
 
 	if key.Text != "" && key.Mod&^(tea.ModShift|tea.ModCapsLock) == 0 {
@@ -314,6 +462,103 @@ func (m *Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) updateKeyAgents(key tea.Key) (tea.Model, tea.Cmd) {
+	switch key.Code {
+	case tea.KeyEnter:
+		if len(m.agents) > 0 {
+			m.status = "agent: " + m.agents[m.selectedAgent]
+			m.focus = focusInput
+		}
+		return m, nil
+	case tea.KeyUp:
+		if m.selectedAgent > 0 {
+			m.selectedAgent--
+		}
+		return m, nil
+	case tea.KeyDown:
+		if m.selectedAgent < len(m.agents)-1 {
+			m.selectedAgent++
+		}
+		return m, nil
+	case tea.KeyEscape:
+		m.focus = focusInput
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) updateKeyTasks(key tea.Key) (tea.Model, tea.Cmd) {
+	switch key.Code {
+	case tea.KeyEnter:
+		if len(m.tasks) > 0 && m.selectedTask >= 0 && m.selectedTask < len(m.tasks) {
+			m.openTaskConversation(m.tasks[m.selectedTask].ID)
+			m.focus = focusConversation
+		}
+		return m, nil
+	case tea.KeyUp:
+		m.moveTask(-1)
+		return m, nil
+	case tea.KeyDown:
+		m.moveTask(1)
+		return m, nil
+	case tea.KeyPgUp:
+		m.moveTask(-5)
+		return m, nil
+	case tea.KeyPgDown:
+		m.moveTask(5)
+		return m, nil
+	case tea.KeyEscape:
+		m.focus = focusInput
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) updateKeyConversation(key tea.Key) (tea.Model, tea.Cmd) {
+	buf, _ := m.conversations[m.convID]
+	if buf == nil {
+		m.focus = focusInput
+		return m, nil
+	}
+	switch key.Code {
+	case tea.KeyUp:
+		buf.scroll(1)
+		return m, nil
+	case tea.KeyDown:
+		buf.scroll(-1)
+		return m, nil
+	case tea.KeyPgUp:
+		buf.scroll(10)
+		return m, nil
+	case tea.KeyPgDown:
+		buf.scroll(-10)
+		return m, nil
+	case tea.KeyEscape:
+		m.focus = focusInput
+		return m, nil
+	case tea.KeyEnter:
+		m.focus = focusInput
+		return m, nil
+	}
+	return m, nil
+}
+
+// openTaskConversation switches the conversation view to the given task,
+// creating a buffer if needed and seeding it with the task's description as
+// a user message.
+func (m *Model) openTaskConversation(id core.ID) {
+	if _, ok := m.conversations[id]; !ok {
+		m.conversations[id] = newConversationBuffer(id)
+		if m.selectedTask >= 0 && m.selectedTask < len(m.tasks) {
+			task := m.tasks[m.selectedTask]
+			m.conversations[id].addUserMessage(task.Description, task.CreatedAt)
+		}
+	}
+	m.convID = id
+	m.conversations[id].scrollToBottom()
+}
+
+// submit queues the composed message to the selected agent.
 func (m *Model) submit() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(m.input.Text())
 	if text == "" {
@@ -450,6 +695,7 @@ func (m *Model) mergeTasks(incoming []core.Task) {
 	if m.selectedTask < 0 {
 		m.selectedTask = 0
 	}
+	m.sidebar.refreshAgentStatus()
 }
 
 func (m *Model) selectedTaskID() core.ID {
@@ -482,49 +728,9 @@ func (m *Model) moveTask(delta int) {
 }
 
 func (m *Model) panel(title, content string, width, height int) string {
-	// Lipgloss Width is the total panel width including padding and border;
-	// Height is the content height and excludes the two border rows.
 	style := panelStyle.Width(max(3, width)).Height(max(1, height-2))
 	body := titleStyle.Render(title) + "\n" + fit(content, max(1, width-4), max(1, height-3))
 	return style.Render(body)
-}
-
-func (m *Model) agentsView(width, height int) string {
-	if len(m.agents) == 0 {
-		return mutedStyle.Render("no agents configured")
-	}
-	lines := make([]string, 0, len(m.agents))
-	for i, name := range m.agents {
-		marker := "  "
-		if i == m.selectedAgent {
-			marker = "> "
-		}
-		line := marker + name + "  " + mutedStyle.Render(m.app.Config.Agents[name].Harness)
-		if i == m.selectedAgent {
-			line = activeStyle.Render(line)
-		}
-		lines = append(lines, clip(line, width))
-	}
-	return fit(strings.Join(lines, "\n"), width, height)
-}
-
-func (m *Model) tasksView(width, height int) string {
-	if len(m.tasks) == 0 {
-		return mutedStyle.Render("no tasks yet — type a message below")
-	}
-	lines := make([]string, 0, len(m.tasks))
-	for i, task := range m.tasks {
-		marker := "  "
-		if i == m.selectedTask {
-			marker = "> "
-		}
-		line := fmt.Sprintf("%s%s %s", marker, stateMark(task.State), clip(task.Description, width-20))
-		if i == m.selectedTask {
-			line = activeStyle.Render(line)
-		}
-		lines = append(lines, clip(line, width))
-	}
-	return fit(strings.Join(lines, "\n"), width, height)
 }
 
 func stateMark(state core.TaskState) string {
@@ -538,26 +744,6 @@ func stateMark(state core.TaskState) string {
 	default:
 		return mutedStyle.Render("[..]")
 	}
-}
-
-func (m *Model) detailView(width, height int) string {
-	if len(m.tasks) == 0 || m.selectedTask < 0 || m.selectedTask >= len(m.tasks) {
-		return mutedStyle.Render("Select a task to inspect its result.")
-	}
-	task := m.tasks[m.selectedTask]
-	lines := []string{
-		clip("id: "+string(task.ID), width),
-		clip("state: "+string(task.State), width),
-		clip("agent instance: "+string(task.AgentID), width),
-		clip("message: "+task.Description, width),
-	}
-	if task.Error != "" {
-		lines = append(lines, errorStyle.Render(clip("error: "+task.Error, width)))
-	}
-	if task.Result != "" {
-		lines = append(lines, mutedStyle.Render(clip("result: "+task.Result, width)))
-	}
-	return fit(strings.Join(lines, "\n"), width, height)
 }
 
 func (m *Model) eventsView(width, height int) string {
@@ -612,8 +798,6 @@ func clip(s string, width int) string {
 	if width == 1 {
 		return "…"
 	}
-	// ANSI-aware truncation keeps style sequences intact and respects wide
-	// glyphs, which matters for styled task and event rows.
 	return ansi.Truncate(s, width, "…")
 }
 
