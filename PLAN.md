@@ -409,3 +409,19 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   smoke run from a temporary Lua config with `cmd/mockpirpc` printed
   `task ...: completed` and `echo: hello`. Live provider smoke tests 4.4/4.9
   remain blocked by missing provider credentials.
+- 2026-11-30: Added Claude Code and OpenAI Codex CLI harness extensions
+  (extensions/claude, extensions/codex). Both follow the existing Lua
+  extension pattern: spawn the CLI via opent.process.spawn, read JSONL
+  stdout, translate to typed core events. Claude Code uses
+  `claude -p --output-format=stream-json --verbose`; Codex uses
+  `codex exec --json`. Both detect authentication failures from CLI output
+  and surface them as agent.error. Config options include model, permission
+  mode/sandbox, working directory, and additional args. No credentials are
+  stored in OpenTeam config; each CLI handles its own auth. Added
+  config.example.claude.lua and config.example.codex.lua. Added mock CLI
+  scripts (mock-claude.sh, mock-codex.sh) and 15 app-level tests covering
+  extension loading, harness registration, success, streaming, auth errors,
+  model/sandbox options, cancellation, multiple conversations, persistence,
+  and error messages. `go test ./...`, `go test -race ./...`, `go vet ./...`,
+  and `git diff --check` pass. Live provider smoke tests remain blocked by
+  missing credentials.

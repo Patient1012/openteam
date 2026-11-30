@@ -87,6 +87,121 @@ func luaPiExtension(t *testing.T, workspace string) config.ExtensionConfig {
 	return luaIntegrationExtension(t, "pi", "pi", workspace)
 }
 
+// luaMockExtension copies a shipped Lua integration that uses a separate mock
+// CLI script into a temp dir, grants the mock script as a permitted command,
+// and sets the mock mode via an environment variable. It returns the extension
+// config and the absolute path to the mock script (suitable for HarnessConfig.Command).
+func luaMockExtension(t *testing.T, name, module, mockScript, mode, workspace string) (config.ExtensionConfig, string) {
+	t.Helper()
+	source := filepath.Join("..", "..", "extensions", name)
+	dir := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir %s extension: %v", name, err)
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		t.Fatalf("read %s extension: %v", name, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Name() == "manifest.lua" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(source, entry.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, entry.Name()), data, 0o600); err != nil {
+			t.Fatalf("write %s: %v", entry.Name(), err)
+		}
+	}
+	// Make the mock script executable.
+	mockPath := filepath.Join(dir, mockScript)
+	if err := os.Chmod(mockPath, 0o755); err != nil {
+		t.Fatalf("chmod mock script: %v", err)
+	}
+	manifest := fmt.Sprintf(`
+extension {
+    name = %q,
+    permissions = {
+        modules = {%q},
+        commands = {%q},
+        paths = {%q},
+        events = {"agent.*", "message.*", "tool.*"},
+    },
+}
+`, name, module, mockPath, workspace)
+	if err := os.WriteFile(filepath.Join(dir, "manifest.lua"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	return config.ExtensionConfig{Name: name, Path: dir}, mockPath
+}
+
+func luaClaudeExtension(t *testing.T, workspace string, mode string) (config.ExtensionConfig, string) {
+	return luaMockExtension(t, "claude", "claude", "mock-claude.sh", mode, workspace)
+}
+
+func luaCodexExtension(t *testing.T, workspace string, mode string) (config.ExtensionConfig, string) {
+	return luaMockExtension(t, "codex", "codex", "mock-codex.sh", mode, workspace)
+}
+
+// claudeTestConfig builds a config whose Claude harness is the shipped Lua
+// extension and whose mock Claude CLI is a shell script.
+func claudeTestConfig(t *testing.T, options map[string]string, mode string, env ...string) *config.Config {
+	t.Helper()
+	workspace := t.TempDir()
+	cfg := config.Default()
+	cfg.DatabasePath = filepath.Join(t.TempDir(), "openteam.db")
+	cfg.DefaultHarness = "claude"
+	extCfg, mockPath := luaClaudeExtension(t, workspace, mode)
+	cfg.Extensions = []config.ExtensionConfig{extCfg}
+	extEnv := append([]string{"MOCK_CLAUDE_MODE=" + mode}, env...)
+	cfg.Harnesses["claude"] = config.HarnessConfig{
+		Type:    "claude",
+		Command: mockPath,
+		Env:     extEnv,
+		Dir:     workspace,
+		Options: options,
+	}
+	cfg.Agents["assistant"] = core.AgentDefinition{
+		Name:         "assistant",
+		Harness:      "claude",
+		Instructions: "You are a helpful test agent.",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate test config: %v", err)
+	}
+	return cfg
+}
+
+// codexTestConfig builds a config whose Codex harness is the shipped Lua
+// extension and whose mock Codex CLI is a shell script.
+func codexTestConfig(t *testing.T, options map[string]string, mode string, env ...string) *config.Config {
+	t.Helper()
+	workspace := t.TempDir()
+	cfg := config.Default()
+	cfg.DatabasePath = filepath.Join(t.TempDir(), "openteam.db")
+	cfg.DefaultHarness = "codex"
+	extCfg, mockPath := luaCodexExtension(t, workspace, mode)
+	cfg.Extensions = []config.ExtensionConfig{extCfg}
+	extEnv := append([]string{"MOCK_CODEX_MODE=" + mode}, env...)
+	cfg.Harnesses["codex"] = config.HarnessConfig{
+		Type:    "codex",
+		Command: mockPath,
+		Env:     extEnv,
+		Dir:     workspace,
+		Options: options,
+	}
+	cfg.Agents["assistant"] = core.AgentDefinition{
+		Name:         "assistant",
+		Harness:      "codex",
+		Instructions: "You are a helpful test agent.",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate test config: %v", err)
+	}
+	return cfg
+}
+
 // openCodeTestConfig builds a config whose OpenCode harness is the shipped Lua
 // extension and whose mock ACP host is this test binary.
 func openCodeTestConfig(t *testing.T, options map[string]string, env ...string) *config.Config {

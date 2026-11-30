@@ -297,6 +297,85 @@ prompt text, separated by a blank line. Streaming `text_delta` events become
 messages supply the final result. Extension errors and failed auto-retries are
 surfaced as `agent.error`.
 
+### Claude Code
+
+Claude Code is shipped as the Lua extension in `extensions/claude`. It runs
+the `claude` CLI with `-p --output-format=stream-json --verbose` to obtain
+machine-readable JSONL output. Load it before selecting the harness:
+
+```lua
+extension("claude", {path = "extensions/claude"})
+
+harness("claude", {
+    type = "claude",
+    command = "claude",
+    dir = "/absolute/path/to/workspace",
+    options = {
+        model = "claude-sonnet-4-20250514",
+        permission_mode = "default",
+    },
+})
+```
+
+See [config.example.claude.lua](config.example.claude.lua) for a complete
+entry. The extension spawns `claude -p` with the agent instructions and user
+message as the prompt, streams assistant text via `message.updated`, and
+completes the task when the `result` event arrives. Claude Code supplies its
+own authentication — sign in with `claude auth login` before using a real
+provider. No credentials are stored in OpenTeam configuration.
+
+Claude Code options:
+
+| Option | Values | Meaning |
+| --- | --- | --- |
+| `model` | model name | Sent as `--model` to Claude Code; omit to use its default. |
+| `permission_mode` | `default`, `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk`, `plan` | Permission mode for the session. |
+| `max_budget_usd` | dollar amount | Maximum budget for the session (`--max-budget-usd`). |
+| `cwd` | absolute path | Alternative to `dir` for the working directory. |
+| `tools`, `interrupt`, `managed_models` | `true`/`false` | Capability hints. |
+
+Authentication failures (missing API key, expired credentials) are detected
+from the CLI's init message and surfaced as `agent.error`.
+
+### OpenAI Codex
+
+Codex is shipped as the Lua extension in `extensions/codex`. It runs
+`codex exec --json <prompt>` to obtain machine-readable JSONL output. Load it
+before selecting the harness:
+
+```lua
+extension("codex", {path = "extensions/codex"})
+
+harness("codex", {
+    type = "codex",
+    command = "codex",
+    dir = "/absolute/path/to/workspace",
+    options = {
+        model = "o3",
+        sandbox = "workspace-write",
+    },
+})
+```
+
+See [config.example.codex.lua](config.example.codex.lua) for a complete
+entry. The extension spawns `codex exec --json` with the agent instructions
+and user message as the prompt, streams assistant text via `message.updated`,
+and completes the task when the turn completes. Codex supplies its own
+authentication — sign in with `codex login` before using a real provider. No
+credentials are stored in OpenTeam configuration.
+
+Codex options:
+
+| Option | Values | Meaning |
+| --- | --- | --- |
+| `model` | model name | Sent as `-m` to Codex; omit to use its default. |
+| `sandbox` | `read-only`, `workspace-write`, `danger-full-access` | Sandbox policy for model-generated commands. |
+| `cwd` | absolute path | Alternative to `dir` for the working directory (`-C`). |
+| `tools`, `interrupt`, `managed_models` | `true`/`false` | Capability hints. |
+
+Authentication failures (401 Unauthorized, missing bearer token) are detected
+from the CLI's output and surfaced as `agent.error`.
+
 ## Testing
 
 ```sh
@@ -320,4 +399,5 @@ tests.
 3. Phase 3 — Lua configuration and sandbox (complete; superseded by Phase 5's extension model).
 4. Phase 4 — OpenCode ACP and Pi RPC adapters (implemented; live smoke tests pending).
 5. Phase 5 — Lua as the configuration and extension language (complete).
-6. Future — remote execution and out-of-process extension protocols.
+6. Claude Code and Codex CLI harness extensions (complete).
+7. Future — remote execution and out-of-process extension protocols.
