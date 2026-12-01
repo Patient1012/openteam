@@ -287,13 +287,15 @@ Pi options:
 | --- | --- | --- |
 | `model` | `provider/modelId` | Sent to Pi's `set_model`; omit to use Pi's configured default. A bare model id is rejected. |
 | `cwd` | absolute path | Alternative to `dir` for Pi's working directory and project config. |
-| `tools`, `interrupt`, `managed_models` | `true`/`false` | Capability hints. `sessions` is always false until a Pi `SessionManager` exists. |
+| `tools`, `interrupt`, `managed_models` | `true`/`false` | Capability hints. `sessions` is `true`; the Pi extension implements
+  `harness.SessionManager` (list_sessions, resume_session, delete_session). |
 
 Pi has no system-prompt command, so agent instructions are prepended to the
 prompt text, separated by a blank line. Streaming `text_delta` events become
 `message.updated`; `tool_execution_start/end` become tool events; `agent_end`
 messages supply the final result. Extension errors and failed auto-retries are
-surfaced as `agent.error`.
+surfaced as `agent.error`. Session resumption lets users continue an existing
+conversation where the harness supports it.
 
 ### Claude Code
 

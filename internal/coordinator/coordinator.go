@@ -61,9 +61,16 @@ func WithMaxConcurrent(n int) Option {
 	}
 }
 
+// WithRegistry sets the harness registry for testing session management
+// and capability inspection.
+func WithRegistry(registry *harness.Registry) Option {
+	return func(c *Coordinator) { c.registry = registry }
+}
+
 // Coordinator runs tasks and records their outcomes.
 type Coordinator struct {
 	resolver    Resolver
+	registry    *harness.Registry
 	definitions DefinitionResolver
 	store       store.Store
 	bus         *event.Bus
@@ -112,6 +119,12 @@ func New(resolver Resolver, st store.Store, bus *event.Bus, opts ...Option) *Coo
 		opt(c)
 	}
 	return c
+}
+
+// Registry returns the harness registry for testing session management
+// and capability inspection.
+func (c *Coordinator) Registry() *harness.Registry {
+	return c.registry
 }
 
 // Execute prepares and runs one task inline. It preserves the Phase 1 API:

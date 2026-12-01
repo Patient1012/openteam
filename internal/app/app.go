@@ -86,7 +86,8 @@ func New(cfg *config.Config) (*App, error) {
 	lookup := &resolver{cfg: cfg, registry: registry}
 	coord := coordinator.New(lookup, st, bus,
 		coordinator.WithMaxConcurrent(cfg.MaxConcurrent),
-		coordinator.WithDefinitions(lookup))
+		coordinator.WithDefinitions(lookup),
+		coordinator.WithRegistry(registry))
 	return &App{
 		Config:      cfg,
 		Bus:         bus,

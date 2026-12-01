@@ -425,3 +425,13 @@ and clean shutdown without depending on Pi, OpenCode, a provider, or a UI.
   and error messages. `go test ./...`, `go test -race ./...`, `go vet ./...`,
   and `git diff --check` pass. Live provider smoke tests remain blocked by
   missing credentials.
+- 2026-11-30: Completed application functionality pass. Added GitHub Actions
+  CI workflow (.github/workflows/ci.yml) with build, vet, format check, diff
+  check, unit tests, and race detection. Added a manually triggered live
+  provider smoke test workflow. Implemented Pi harness SessionManager
+  (list_sessions, resume_session, delete_session) with `sessions = true`
+  capability, plus Coordinator.Registry() and WithRegistry() for test access.
+  Added TUI submitting state with visual feedback in the status bar and input
+  strip. Added extension system tests for concurrent operations, invalid
+  manifests, and permission violations. All checks pass: go test ./...,
+  go test -race ./..., go vet ./..., git diff --check.

@@ -11,6 +11,7 @@ import (
 	"github.com/Patient1012/openteam/internal/config"
 	"github.com/Patient1012/openteam/internal/core"
 	"github.com/Patient1012/openteam/internal/event"
+	"github.com/Patient1012/openteam/internal/harness"
 )
 
 // TestClaudeExtensionLoad verifies that the Claude extension loads and
@@ -584,6 +585,72 @@ func TestClaudeErrorContainsAuthMessage(t *testing.T) {
 	if !strings.Contains(task.Error, "authenticated") {
 		t.Fatalf("error should mention authentication, got %q", task.Error)
 	}
+}
+
+// TestPiSessionManagement verifies that the Pi harness implements
+// SessionManager with list_sessions, resume_session, and delete_session.
+func TestPiSessionManagement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a, err := app.New(piTestConfig(t, nil))
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+
+	// Get the harness from the registry and call Start to create a session.
+	entry := a.Config.Harnesses["pi"]
+	h, err := a.Coordinator.Registry().Create(entry.Type, entry.Spec())
+	if err != nil {
+		t.Fatalf("create harness: %v", err)
+	}
+	sm, ok := h.(harness.SessionManager)
+	if !ok {
+		t.Fatal("pi harness does not implement SessionManager")
+	}
+
+	ref, err := h.Start(ctx, harness.StartRequest{
+		AgentID:      core.ID("test-agent"),
+		SessionID:    core.ID("test-session"),
+		TaskID:       core.ID("test-task"),
+		Instructions: "test",
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	// List sessions should return the session we just created.
+	refs, err := sm.ListSessions(ctx)
+	if err != nil {
+		t.Fatalf("list sessions: %v", err)
+	}
+	if len(refs) == 0 {
+		t.Fatal("expected at least one session")
+	}
+	found := false
+	for _, r := range refs {
+		if r.ID == ref.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("created session %q not found in list: %+v", ref.ID, refs)
+	}
+
+	// Resume the session.
+	err = sm.ResumeSession(ctx, ref)
+	if err != nil {
+		t.Fatalf("resume session: %v", err)
+	}
+
+	// Delete the session.
+	err = sm.DeleteSession(ctx, ref)
+	if err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
+
+	_ = h.Close()
 }
 
 

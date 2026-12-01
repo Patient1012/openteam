@@ -95,6 +95,7 @@ type Model struct {
 	input         *Textarea
 	status        string
 	quitting      bool
+	submitting    bool // true while a submitted message is in flight
 }
 
 // New builds a TUI model around an already configured App. It subscribes to
@@ -189,6 +190,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case taskMsg:
+		m.submitting = false
 		if msg.err != nil {
 			m.status = "refresh: " + msg.err.Error()
 			return m, nil
@@ -293,6 +295,9 @@ func (m *Model) fullView() string {
 	if m.status != "" {
 		keys = m.status + "  ·  " + keys
 	}
+	if m.submitting {
+		keys = mutedStyle.Render("● submitting…") + "  ·  " + keys
+	}
 	return lipgloss.JoinVertical(lipgloss.Left,
 		header, top, bottom, inputStyle.Render(clip(inputView, m.width)), mutedStyle.Render(clip(keys, m.width)))
 }
@@ -359,6 +364,11 @@ func (m *Model) inputView() string {
 		if visualCol >= 0 && visualCol <= len(targetLine) {
 			out[cursorLine] = targetLine[:visualCol] + "▌" + targetLine[visualCol:]
 		}
+	}
+
+	// Show submitting state.
+	if m.submitting {
+		out[len(out)-1] += "  submitting…"
 	}
 	return strings.Join(out, "\n")
 }
@@ -622,9 +632,11 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 	agent := m.agents[m.selectedAgent]
 	m.input.Clear()
 	m.status = "queued for " + agent
+	m.submitting = true
 	return m, func() tea.Msg {
 		task, err := m.app.Submit(m.ctx, agent, text)
 		if err != nil {
+			m.submitting = false
 			return taskMsg{err: err}
 		}
 		// Submit returns the in-memory task that workers may already be
